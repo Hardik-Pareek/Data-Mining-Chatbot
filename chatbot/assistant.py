@@ -304,6 +304,7 @@ Instructions:
                 ["Reply with the single word: ok"],
                 "You are a short connectivity test. Answer in one or two words.",
                 use_web=True,
+                force=True,
             )
         except AllKeysCoolingDownError:
             return "⚠️ No API key is available right now; all keys are cooling down."

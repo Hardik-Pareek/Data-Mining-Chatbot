@@ -209,8 +209,20 @@ class GeminiClientPool:
         system_prompt: str,
         *,
         use_web: bool = False,
+        force: bool = False,
     ) -> GeneratedAnswer:
-        """Generate an answer, rotating keys and degrading web search gracefully."""
+        """Generate an answer, rotating keys and degrading web search gracefully.
+
+        ``force`` clears the web and key cooldowns first. The troubleshooting
+        check uses it so a stale cooldown cannot hide the real error.
+        """
+
+        if force:
+            with self._lock:
+                self._web_blocked_until = 0.0
+                self._web_failure = None
+                self._web_error_code = None
+                self._key_blocked_until.clear()
 
         if not use_web:
             return GeneratedAnswer(text=self._generate_plain(contents, system_prompt))
@@ -272,8 +284,16 @@ class GeminiClientPool:
 
         reason = self._pause_web(last_kind, last_code)
         logger.warning("Web search unavailable; answering from notes: %s", reason)
+        try:
+            fallback_text = self._generate_plain(contents, system_prompt)
+        except AllKeysCoolingDownError:
+            if not force:
+                raise
+            # The troubleshooting check still needs the web error, even when
+            # the notes-only fallback cannot run because every key is cooling.
+            fallback_text = ""
         return GeneratedAnswer(
-            text=self._generate_plain(contents, system_prompt),
+            text=fallback_text,
             web_requested=True,
             web_failure=reason,
             web_error_code=last_code,

@@ -10,10 +10,12 @@ class StubClientPool:
         self.calls = 0
         self.result = result
         self.use_web_flags: list[bool] = []
+        self.force_flags: list[bool] = []
 
-    def generate(self, contents, system_prompt, use_web=False):
+    def generate(self, contents, system_prompt, use_web=False, force=False):
         self.calls += 1
         self.use_web_flags.append(use_web)
+        self.force_flags.append(force)
         return self.result
 
 
@@ -122,7 +124,10 @@ def test_prompt_does_not_ask_the_model_to_echo_the_mode():
 
 def test_web_quota_classification_is_reported_by_the_check():
     class StubCheckPool(StubClientPool):
-        def generate(self, contents, system_prompt, use_web=False):
+        def generate(self, contents, system_prompt, use_web=False, force=False):
+            self.calls += 1
+            self.use_web_flags.append(use_web)
+            self.force_flags.append(force)
             return GeneratedAnswer(
                 text="ok",
                 web_requested=True,
@@ -130,8 +135,9 @@ def test_web_quota_classification_is_reported_by_the_check():
                 web_error_code=429,
             )
 
-    assistant, _ = _assistant(StubCheckPool())
+    assistant, pool = _assistant(StubCheckPool())
     result = assistant.check_web_search()
 
     assert "Web search unavailable" in result
     assert "429" in result
+    assert pool.force_flags == [True]
