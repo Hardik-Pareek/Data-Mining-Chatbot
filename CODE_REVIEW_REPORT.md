@@ -153,6 +153,7 @@ tests/                   # 14 offline tests
 |---|---|
 | `ruff check .` | Passed, 0 issues |
 | `pytest` | 14 passed |
+| GitHub Actions `CI` workflow | Passed: lint + tests, no annotations |
 | `python -m compileall app.py chatbot tests` | Passed |
 | Build Gradio app on Gradio 6.33 | Passed |
 | Start real server with a dummy key on port 7861 | HTTP 200, app rendered |
