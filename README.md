@@ -216,7 +216,7 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | **Quick Revision** | Bullet points, terms, formulas, and memory aids. |
 | **Web Answer (Internet)** | Current facts, tools, datasets, and real-world examples via Gemini + Google Search. |
 
-Every mode is instructed to include at least one practical example and to be honest when the notes do not support an answer.
+Every mode is instructed to include at least one practical example and to be honest when the notes do not support an answer. If the notes are silent, the assistant may answer from general knowledge, but it labels that part clearly as **General knowledge**.
 
 ---
 

@@ -180,7 +180,7 @@ Relevant passages retrieved from the course notes:
 
 Instructions:
 1. Answer the current question in the selected study mode.
-2. Use the retrieved passages as the primary source. If none are relevant, say so honestly.
+2. Use the retrieved passages as the primary source. If none are relevant, say so honestly and label any general-knowledge fallback.
 3. {"If an image is attached, inspect it and answer its visible questions." if has_image else "No image is attached."}
 4. Follow the mode rules and example rules in your system instructions.
 """.strip()
