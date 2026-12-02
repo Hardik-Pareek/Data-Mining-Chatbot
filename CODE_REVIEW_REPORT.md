@@ -178,10 +178,14 @@ The new flow is:
    real reason.
 5. Never cache a degraded web answer.
 
-The exact cause on the deployed Render service still depends on the API project:
-Gemini 3.5 Flash-Lite supports Google Search grounding, so a 429 means quota,
-while a 403 usually means billing/permissions. The **Check web search** button
-reports which one applies.
+The exact cause is now confirmed on the deployed Render service. The
+**Check web search** action made a fresh grounded request (bypassing stale
+cooldowns) and received **HTTP 429: the Gemini web-search quota for this API key
+is used up**. A real Web Answer then showed the accurate banner and answered from
+the notes without leaking the study-mode label.
+
+This is a Google AI Studio / Google Cloud project setting, not a code bug. The
+model itself answers normally; only the Google Search tool is quota-limited.
 
 ---
 
@@ -204,6 +208,8 @@ reports which one applies.
 | Responsive layout audit in Brave | 320, 360, 390, 768, 844×390, and 1440px: no horizontal overflow |
 | Theme check | Light and dark colours verified on a 390px viewport |
 | Browser tab title | Shows the app name instead of `Gradio` |
+| Live deployed web check | HTTP 429: Google Search quota for the API key is used up |
+| Live deployed Web Answer | Accurate quota banner shown; notes-based answer returned; no mode label leak |
 
 The server test used a dummy Gemini key, so no real model call was made. A live
 answer test requires the user's own key.
@@ -211,6 +217,15 @@ answer test requires the user's own key.
 ---
 
 ## 4. Remaining Work (Prioritised)
+
+### Immediate blocker
+
+- **Google Search grounding quota returns HTTP 429.** The live check is
+  definitive: `the Gemini web-search quota for this API key is used up`. The
+  application fix is deployed, but Web Answer cannot search until the Gemini
+  project has Google Search grounding quota. Enable billing/grounding for the
+  project in Google AI Studio or Google Cloud, or use an API key from a project
+  with available quota. Redeploy is not required after changing the key.
 
 ### High priority
 

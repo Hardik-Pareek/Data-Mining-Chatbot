@@ -220,7 +220,9 @@ Every mode is instructed to include at least one practical example and to be hon
 **Web Answer (Internet)** needs Google Search grounding and a billing-enabled
 Gemini API key. If grounding is unavailable, the app still answers from your notes
 and adds a short banner with the reason. Open **⚙️ Troubleshooting → Check web
-search** to test it and see the exact quota, billing, or support error.
+search** to test it and see the exact quota, billing, or support error. An HTTP
+429 in that check means the project's Google Search quota is exhausted; enable
+billing or grounding for the project, or use a key with available quota.
 
 ---
 
