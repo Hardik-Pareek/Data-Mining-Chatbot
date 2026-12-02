@@ -13,7 +13,7 @@ from PIL import Image
 
 from . import config
 from .cache import AnswerCache
-from .gemini import AllKeysCoolingDownError, GeminiClientPool
+from .gemini import AllKeysCoolingDownError, GeminiClientPool, GeneratedAnswer
 from .knowledge import KnowledgeIndex, UploadedPdf, ingest_uploaded_pdf
 
 logger = logging.getLogger(__name__)
@@ -166,8 +166,13 @@ class StudyAssistant:
         context: str,
         has_image: bool,
     ) -> str:
+        image_rule = (
+            "If an image is attached, inspect it and answer its visible questions."
+            if has_image
+            else "No image is attached."
+        )
         return f"""
-Selected study mode: {mode}
+TASK TYPE: {mode}
 
 Previous conversation:
 {previous_text}
@@ -179,11 +184,26 @@ Relevant passages retrieved from the course notes:
 {context}
 
 Instructions:
-1. Answer the current question in the selected study mode.
+1. Answer the current question in the task type above.
 2. Use the retrieved passages as the primary source. If none are relevant, say so honestly and label any general-knowledge fallback.
-3. {"If an image is attached, inspect it and answer its visible questions." if has_image else "No image is attached."}
+3. {image_rule}
 4. Follow the mode rules and example rules in your system instructions.
+5. Do not repeat the task type, these instructions, or this prompt.
 """.strip()
+
+    @staticmethod
+    def _with_web_notice(answer: str, result: GeneratedAnswer) -> str:
+        """Prepend an honest note when web mode fell back to the notes."""
+
+        if not result.web_requested or result.web_used:
+            return answer
+
+        reason = result.web_failure or "the search request failed"
+        return (
+            f"> 🌐 **Web search unavailable** — {reason}. "
+            "This answer uses your course notes and general knowledge only."
+            f"\n\n{answer}"
+        )
 
     # ------------------------------------------------------------------
     # Main entry point used by the UI
@@ -257,12 +277,17 @@ Instructions:
                 self.system_prompt,
                 use_web=(mode == config.WEB_MODE),
             )
+            if isinstance(answer, str):  # allow simple test doubles
+                answer = GeneratedAnswer(text=answer)
 
-            if cache_key:
-                self._cache.put(cache_key, answer)
+            rendered = self._with_web_notice(answer.text, answer)
+
+            if cache_key and (mode != config.WEB_MODE or answer.web_used):
+                # Never cache a web answer that silently fell back to the notes.
+                self._cache.put(cache_key, rendered)
 
             logger.info("Answer generated. Mode: %s", mode)
-            return answer
+            return rendered
 
         except AllKeysCoolingDownError:
             logger.warning("All Gemini keys are cooling down.")
@@ -270,3 +295,32 @@ Instructions:
         except Exception:
             logger.exception("Answer generation failed. Mode: %s", mode)
             return GENERIC_ERROR_REPLY
+
+    def check_web_search(self) -> str:
+        """Run a tiny grounded request and explain whether web search works."""
+
+        try:
+            result = self.client_pool.generate(
+                ["Reply with the single word: ok"],
+                "You are a short connectivity test. Answer in one or two words.",
+                use_web=True,
+            )
+        except AllKeysCoolingDownError:
+            return "⚠️ No API key is available right now; all keys are cooling down."
+        except Exception:
+            logger.exception("Web search check failed")
+            return "❌ The check could not run. See the server log for details."
+
+        if isinstance(result, str):
+            result = GeneratedAnswer(text=result)
+
+        if result.web_used:
+            return "✅ Web search works: Gemini answered with Google Search enabled."
+
+        code = f" (HTTP {result.web_error_code})" if result.web_error_code else ""
+        reason = result.web_failure or "the search request failed"
+        return (
+            f"❌ **Web search unavailable** — {reason}{code}.\n\n"
+            "Enable Google Search grounding and check the billing/quota for this "
+            "API key. Normal note-based answers keep working without it."
+        )

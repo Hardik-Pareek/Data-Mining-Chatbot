@@ -26,132 +26,240 @@ SAFE_SUBJECT = html.escape(config.SUBJECT)
 
 APP_HEAD = (
     f"<title>{SAFE_OWNER}'s {SAFE_SUBJECT} Chatbot</title>"
-    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1, '
+    'viewport-fit=cover">'
+    '<meta name="color-scheme" content="light">'
+    '<meta name="theme-color" content="#f97316">'
 )
 
 CUSTOM_CSS = """
-/* Keep the original Gradio design, colours, labels and icons. */
+/* Colours come from the active Gradio theme, so light and dark both work. */
+html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
 .gradio-container {
     width: 100% !important;
-    max-width: 1400px !important;
+    max-width: 1180px !important;
     margin: 0 auto !important;
-    padding: clamp(8px, 1.5vw, 18px) !important;
+    padding: clamp(8px, 1.5vw, 18px) clamp(8px, 1.5vw, 18px)
+        calc(clamp(8px, 1.5vw, 18px) + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+/* Gradio adds its own 32px side padding; the container already handles it. */
+.gradio-container .main {
+    padding: 0 !important;
+}
+
+/* Let flex/grid children shrink instead of forcing horizontal scrolling. */
+.gradio-container .row > *,
+.gradio-container .column > * {
+    min-width: 0 !important;
 }
 
 .hero {
     text-align: center;
     padding: clamp(12px, 2.2vh, 24px) 12px;
-    background: linear-gradient(135deg, #fff7ed, #ffedd5);
-    border: 1px solid #fed7aa;
+    background: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--color-accent) 8%, var(--background-fill-primary)),
+        color-mix(in srgb, var(--color-accent) 18%, var(--background-fill-primary))
+    );
+    border: 1px solid
+        color-mix(in srgb, var(--color-accent) 32%, var(--border-color-primary));
     border-radius: 18px;
     margin-bottom: clamp(8px, 1.5vh, 16px);
 }
 
 .brand-mark {
-    font-size: 42px;
+    font-size: clamp(30px, 5vw, 44px);
+    line-height: 1;
 }
 
 .hero h1 {
-    color: #9a3412;
-    font-size: clamp(22px, 2.2vw, 30px);
+    color: color-mix(
+        in srgb,
+        var(--color-accent) 72%,
+        var(--body-text-color)
+    );
+    font-size: clamp(20px, 2.4vw, 30px);
+    line-height: 1.25;
+    margin: 6px 0;
 }
 
 .hero p {
-    color: #57534e;
+    color: var(--body-text-color);
+    opacity: 0.75;
+    font-size: clamp(13px, 1.2vw, 15px);
+    margin: 6px 0 0;
 }
 
 .greeting {
-    background: #fff7ed;
-    color: #000000 !important;
-    border-left: 4px solid #f97316;
+    background: color-mix(
+        in srgb,
+        var(--color-accent) 10%,
+        var(--background-fill-primary)
+    );
+    color: var(--body-text-color) !important;
+    border-left: 4px solid var(--color-accent);
     border-radius: 8px;
     padding: clamp(9px, 1.5vh, 14px);
     margin: 8px 0 12px;
+    font-size: clamp(13px, 1.2vw, 15px);
+    overflow-wrap: anywhere;
 }
 
 .greeting * {
-    color: #000000 !important;
+    color: var(--body-text-color) !important;
 }
 
-/* The chat area adapts to the available screen; messages scroll inside it. */
+/* The chat area adapts to the screen; messages scroll inside it. */
 #chat-window {
-    height: clamp(220px, 36dvh, 460px) !important;
-    min-height: 220px !important;
+    height: clamp(300px, 46dvh, 560px) !important;
+    min-height: 240px !important;
+}
+
+#chat-window .prose,
+#chat-window .message,
+#chat-window p,
+#chat-window li {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+#chat-window pre {
+    overflow-x: auto;
+}
+
+#question-box textarea,
+#question-box input {
+    font-size: 16px !important; /* stops iOS Safari from zooming on focus */
+}
+
+#composer {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    gap: 8px !important;
+    padding: 8px 0 calc(4px + env(safe-area-inset-bottom, 0px));
+    background: color-mix(
+        in srgb,
+        var(--background-fill-primary) 94%,
+        transparent
+    );
+    backdrop-filter: blur(6px);
 }
 
 #send-question {
     min-width: 48px !important;
-    height: 46px !important;
+    width: 48px !important;
+    height: 48px !important;
     font-size: 22px !important;
+    border-radius: 12px !important;
+}
+
+#clear-chat {
+    max-width: 220px !important;
+    min-height: 44px !important;
+    margin: 0 auto !important;
+}
+
+.optional-inputs {
+    margin-top: 4px;
 }
 
 .footer {
     text-align: center;
-    color: #78716c;
+    color: var(--body-text-color-subdued);
     font-size: 12px;
     padding: 10px 0 4px;
 }
 
-@media (max-width: 600px) {
-    .gradio-container {
-        padding: 8px !important;
-    }
-
-    .hero {
-        padding: 12px 8px;
-        border-radius: 14px;
-    }
-
-    .brand-mark {
-        font-size: 34px;
-    }
-
-    .hero h1 {
-        font-size: 22px;
-    }
-
-    .greeting {
-        margin: 6px 0 10px;
-    }
-
+/* Tablets */
+@media (max-width: 900px) {
     #chat-window {
-        height: clamp(200px, 32dvh, 360px) !important;
-        min-height: 200px !important;
+        height: clamp(280px, 42dvh, 500px) !important;
     }
 }
 
-@media (max-height: 700px) {
+/* Phones */
+@media (max-width: 640px) {
+    .gradio-container {
+        padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+    }
+
     .hero {
-        padding-top: 8px;
-        padding-bottom: 8px;
+        padding: 10px 10px 12px;
+        border-radius: 14px;
         margin-bottom: 8px;
     }
 
     .brand-mark {
-        font-size: 30px;
+        font-size: 28px;
     }
 
     .hero h1 {
-        font-size: 23px;
+        font-size: 20px;
         margin: 4px 0;
     }
 
     .hero p {
-        margin: 4px 0;
+        display: none;
     }
 
     .greeting {
-        padding: 8px 10px;
-        margin: 5px 0 8px;
+        margin: 6px 0 10px;
+        padding: 9px 10px;
+        border-left-width: 3px;
     }
 
     #chat-window {
-        height: 30dvh !important;
-        min-height: 190px !important;
+        height: clamp(260px, 48dvh, 460px) !important;
+        min-height: 240px !important;
     }
 
-    .footer {
-        padding-top: 6px;
+    #clear-chat {
+        width: 100% !important;
+    }
+}
+
+/* Small phones */
+@media (max-width: 380px) {
+    .hero h1 {
+        font-size: 18px;
+    }
+
+    .greeting {
+        font-size: 13px;
+    }
+
+    #chat-window {
+        height: clamp(240px, 46dvh, 420px) !important;
+    }
+}
+
+/* Short screens: phones in landscape and small laptop windows. */
+@media (max-height: 560px) {
+    .hero {
+        display: none;
+    }
+
+    .greeting {
+        margin: 4px 0 8px;
+        padding: 7px 10px;
+    }
+
+    #chat-window {
+        height: clamp(200px, 52dvh, 380px) !important;
+        min-height: 190px !important;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
     }
 }
 """
@@ -262,11 +370,19 @@ def clear_chat() -> tuple[list[object], str, None]:
     return [], "", None
 
 
+def check_web_search(assistant: StudyAssistant) -> str:
+    """Run a tiny grounded request so the user can see if web search works."""
+
+    return assistant.check_web_search()
+
+
 def build_app(assistant: StudyAssistant):
     """Create the Gradio Blocks application."""
 
+    page_title = f"{config.OWNER_NAME}'s {config.SUBJECT} Chatbot"
+
     if GRADIO_MAJOR >= 6:
-        blocks = gr.Blocks()
+        blocks = gr.Blocks(title=page_title)
     else:
         blocks = gr.Blocks(theme=APP_THEME, css=CUSTOM_CSS, head=APP_HEAD)
 
@@ -286,7 +402,7 @@ def build_app(assistant: StudyAssistant):
             f"""
         <div class="greeting">
             👋 Hi! I'm your {SAFE_SUBJECT} study buddy.
-            Ask questions from your notes, upload your own PDF, or upload an image.
+            Ask questions from your notes, add your own PDF, or upload an image.
         </div>
         """
         )
@@ -295,6 +411,7 @@ def build_app(assistant: StudyAssistant):
             choices=list(config.STUDY_MODES),
             value=config.DEFAULT_MODE,
             label="Study Mode",
+            info="Web Answer uses Google Search; other modes answer from your notes.",
         )
 
         chatbot = gr.Chatbot(
@@ -304,33 +421,38 @@ def build_app(assistant: StudyAssistant):
             **_chatbot_component_kwargs(),
         )
 
-        with gr.Row():
-            image_input = gr.Image(
-                type="filepath",
-                label="📷 Upload a question image (optional)",
-                sources=["upload"],
-                height=190,
-            )
-
-            pdf_state = gr.State([])
-            if config.ALLOW_PDF_UPLOAD:
-                pdf_upload = gr.File(
-                    label="📄 Add your own PDF notes (optional, this chat only)",
-                    file_types=[".pdf"],
-                    file_count="multiple",
+        with gr.Accordion(
+            "📎 Add your own PDF or an image (optional)", open=False
+        ):
+            with gr.Row(equal_height=True):
+                image_input = gr.Image(
                     type="filepath",
+                    label="📷 Question or notes image",
+                    sources=["upload"],
+                    height=170,
+                    elem_id="image-input",
                 )
-                pdf_status = gr.Markdown("")
+                pdf_state = gr.State([])
+                if config.ALLOW_PDF_UPLOAD:
+                    pdf_upload = gr.File(
+                        label="📄 PDF notes (this chat only)",
+                        file_types=[".pdf"],
+                        file_count="multiple",
+                        type="filepath",
+                        elem_id="pdf-upload",
+                    )
+                else:
+                    pdf_upload = None
+
+            pdf_status = gr.Markdown("") if config.ALLOW_PDF_UPLOAD else None
+            if pdf_upload is not None and pdf_status is not None:
                 pdf_upload.upload(
                     fn=lambda paths, ids: add_pdf(assistant, paths, ids),
                     inputs=[pdf_upload, pdf_state],
                     outputs=[pdf_state, pdf_status, pdf_upload],
                 )
-            else:
-                pdf_upload = None
-                pdf_status = None
 
-        with gr.Row():
+        with gr.Row(elem_id="composer"):
             message = gr.Textbox(
                 placeholder=f"Ask anything about {config.SUBJECT}...",
                 label="Your question",
@@ -339,6 +461,7 @@ def build_app(assistant: StudyAssistant):
                 max_lines=5,
                 scale=8,
                 container=False,
+                elem_id="question-box",
             )
             submit_btn = gr.Button(
                 "↑",
@@ -348,7 +471,21 @@ def build_app(assistant: StudyAssistant):
                 min_width=48,
             )
 
-        clear_btn = gr.Button("Clear Chat")
+        with gr.Row():
+            clear_btn = gr.Button("Clear Chat", elem_id="clear-chat")
+
+        with gr.Accordion("⚙️ Troubleshooting", open=False):
+            gr.Markdown(
+                "If a **Web Answer** says web search is unavailable, run the "
+                "check below to see the exact reason."
+            )
+            web_check_btn = gr.Button("Check web search", size="sm")
+            web_check_status = gr.Markdown("")
+            web_check_btn.click(
+                fn=lambda: check_web_search(assistant),
+                inputs=[],
+                outputs=[web_check_status],
+            )
 
         gr.HTML(
             f"""

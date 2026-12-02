@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from google import genai
 from google.genai import errors, types
@@ -15,6 +16,26 @@ from . import config
 
 logger = logging.getLogger(__name__)
 
+# How long a web-search failure is remembered before it is retried. Quota and
+# billing problems rarely clear within a session, but a short pause keeps the
+# app from retrying on every single message.
+WEB_PAUSE_SECONDS = 300
+
+WEB_FAILURE_QUOTA = "quota"
+WEB_FAILURE_BILLING = "billing"
+WEB_FAILURE_UNSUPPORTED = "unsupported"
+WEB_FAILURE_UNAVAILABLE = "unavailable"
+
+WEB_FAILURE_MESSAGES = {
+    WEB_FAILURE_QUOTA: "the Gemini web-search quota for this API key is used up",
+    WEB_FAILURE_BILLING: (
+        "web search was rejected for this API key "
+        "(billing, permissions, or key restrictions)"
+    ),
+    WEB_FAILURE_UNSUPPORTED: "this model or API key cannot use Google Search",
+    WEB_FAILURE_UNAVAILABLE: "the search request failed temporarily",
+}
+
 
 class AllKeysCoolingDownError(RuntimeError):
     """Raised when every configured key is in its quota cooldown window."""
@@ -22,6 +43,17 @@ class AllKeysCoolingDownError(RuntimeError):
 
 class GenerationError(RuntimeError):
     """Raised when no configured key could produce an answer."""
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedAnswer:
+    """A model answer plus what happened to the optional web search."""
+
+    text: str
+    web_requested: bool = False
+    web_used: bool = False
+    web_failure: str | None = None
+    web_error_code: int | None = None
 
 
 def load_api_keys() -> list[tuple[str, str]]:
@@ -49,10 +81,29 @@ def load_api_keys() -> list[tuple[str, str]]:
 
 
 def _error_code(exc: Exception) -> int | None:
-    try:
-        return int(getattr(exc, "code", None))
-    except (TypeError, ValueError):
-        return None
+    """Read an HTTP status from an SDK error, which may be an int or a string."""
+
+    for attribute in ("code", "status_code", "status"):
+        try:
+            return int(getattr(exc, attribute, None))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _classify_web_failure(exc: Exception) -> tuple[str, int | None]:
+    """Turn a failed grounded request into a category the UI can explain."""
+
+    code = _error_code(exc)
+    message = str(exc).lower()
+
+    if code == 429 or "resource_exhausted" in message or "quota" in message:
+        return WEB_FAILURE_QUOTA, code
+    if code in (401, 403) or "permission" in message or "billing" in message:
+        return WEB_FAILURE_BILLING, code
+    if code in (400, 404) or "not supported" in message or "unsupported" in message:
+        return WEB_FAILURE_UNSUPPORTED, code
+    return WEB_FAILURE_UNAVAILABLE, code
 
 
 def _response_text(response: object) -> str:
@@ -74,7 +125,6 @@ class GeminiClientPool:
         max_output_tokens: int = config.MAX_OUTPUT_TOKENS,
         request_timeout_ms: int = config.REQUEST_TIMEOUT_MS,
         key_cooldown_seconds: int = config.KEY_COOLDOWN_SECONDS,
-        web_cooldown_seconds: int = config.WEB_COOLDOWN_SECONDS,
     ):
         if not api_keys:
             raise ValueError("At least one Gemini API key is required.")
@@ -82,7 +132,6 @@ class GeminiClientPool:
         self.model = model
         self.max_output_tokens = max_output_tokens
         self.key_cooldown_seconds = key_cooldown_seconds
-        self.web_cooldown_seconds = web_cooldown_seconds
         self._clients = [
             (
                 name,
@@ -97,10 +146,34 @@ class GeminiClientPool:
         self._current_index = 0
         self._key_blocked_until: dict[str, float] = {}
         self._web_blocked_until = 0.0
+        self._web_failure: str | None = None
+        self._web_error_code: int | None = None
 
     @property
     def key_count(self) -> int:
         return len(self._clients)
+
+    # ------------------------------------------------------------------
+    # Web search state
+    # ------------------------------------------------------------------
+    def web_status(self) -> dict[str, object]:
+        """Describe whether the last web-search attempt worked and why not."""
+
+        with self._lock:
+            paused_for = max(0, int(self._web_blocked_until - time.time()))
+            return {
+                "available": paused_for == 0,
+                "reason": self._web_failure,
+                "code": self._web_error_code,
+                "retry_in_seconds": paused_for,
+            }
+
+    def _pause_web(self, kind: str, code: int | None) -> str:
+        with self._lock:
+            self._web_blocked_until = time.time() + WEB_PAUSE_SECONDS
+            self._web_failure = WEB_FAILURE_MESSAGES.get(kind)
+            self._web_error_code = code
+            return self._web_failure or WEB_FAILURE_MESSAGES[WEB_FAILURE_UNAVAILABLE]
 
     def _call(
         self,
@@ -136,94 +209,160 @@ class GeminiClientPool:
         system_prompt: str,
         *,
         use_web: bool = False,
-    ) -> str:
-        """Generate an answer, rotating keys and falling back when web fails."""
+    ) -> GeneratedAnswer:
+        """Generate an answer, rotating keys and degrading web search gracefully."""
+
+        if not use_web:
+            return GeneratedAnswer(text=self._generate_plain(contents, system_prompt))
 
         with self._lock:
-            if use_web and time.time() < self._web_blocked_until:
-                use_web = False
+            is_paused = time.time() < self._web_blocked_until
+            paused_reason = self._web_failure
+            paused_code = self._web_error_code
+
+        if is_paused:
+            logger.info("Web search is paused; answering from notes only.")
+            return GeneratedAnswer(
+                text=self._generate_plain(contents, system_prompt),
+                web_requested=True,
+                web_failure=paused_reason,
+                web_error_code=paused_code,
+            )
+
+        last_kind = WEB_FAILURE_UNAVAILABLE
+        last_code: int | None = None
+
+        for key_name, client, index in self._available_keys():
+            started_at = time.time()
+            try:
+                response = self._call(
+                    client,
+                    contents,
+                    system_prompt + config.WEB_MODE_PROMPT,
+                    True,
+                )
+                answer = self._finish_response(response, key_name, started_at)
+                with self._lock:
+                    self._current_index = index
+                return GeneratedAnswer(
+                    text=answer,
+                    web_requested=True,
+                    web_used=True,
+                )
+            except errors.APIError as exc:
+                last_kind, last_code = _classify_web_failure(exc)
+                logger.warning(
+                    "Web search failed (%s, code=%s): %s",
+                    last_kind,
+                    last_code,
+                    exc,
+                )
+                if last_code == 429:
+                    self._block_key(key_name, started_at, exc)
+                if last_kind in (WEB_FAILURE_BILLING, WEB_FAILURE_UNSUPPORTED):
+                    # Every key would be rejected for the same reason.
+                    break
+            except Exception as exc:  # network errors, timeouts
+                last_kind, last_code = WEB_FAILURE_UNAVAILABLE, None
+                logger.warning(
+                    "Web search request failed: key=%s %s",
+                    key_name,
+                    type(exc).__name__,
+                )
+
+        reason = self._pause_web(last_kind, last_code)
+        logger.warning("Web search unavailable; answering from notes: %s", reason)
+        return GeneratedAnswer(
+            text=self._generate_plain(contents, system_prompt),
+            web_requested=True,
+            web_failure=reason,
+            web_error_code=last_code,
+        )
+
+    # ------------------------------------------------------------------
+    # Key handling
+    # ------------------------------------------------------------------
+    def _available_keys(self) -> list[tuple[str, genai.Client, int]]:
+        """Return keys that are not cooling down, starting at the current one."""
+
+        now = time.time()
+        available: list[tuple[str, genai.Client, int]] = []
+        with self._lock:
+            for offset in range(len(self._clients)):
+                index = (self._current_index + offset) % len(self._clients)
+                key_name, client = self._clients[index]
+                if now >= self._key_blocked_until.get(key_name, 0):
+                    available.append((key_name, client, index))
+        return available
+
+    def _block_key(self, key_name: str, started_at: float, exc: Exception) -> None:
+        with self._lock:
+            self._key_blocked_until[key_name] = (
+                time.time() + self.key_cooldown_seconds
+            )
+        self._log_request(
+            key_name=key_name,
+            status="Failed",
+            elapsed=round(time.time() - started_at, 2),
+            error=f"API error {_error_code(exc)}: {exc}",
+        )
+        logger.warning("Key %s paused after quota error.", key_name)
+
+    def _finish_response(
+        self, response: object, key_name: str, started_at: float
+    ) -> str:
+        answer = _response_text(response)
+        if not answer:
+            raise GenerationError(f"{self.model} returned an empty answer.")
+
+        candidates = getattr(response, "candidates", None) or []
+        candidate = candidates[0] if candidates else None
+        if "MAX_TOKENS" in str(getattr(candidate, "finish_reason", "")):
+            answer += "\n\n*(The answer was cut off. Ask me to continue.)*"
+
+        usage = getattr(response, "usage_metadata", None)
+        elapsed = time.time() - started_at
+        self._log_request(
+            key_name=key_name,
+            status="Success",
+            elapsed=round(elapsed, 2),
+            input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+        )
+        return answer
+
+    def _generate_plain(self, contents: list[object], system_prompt: str) -> str:
+        """Answer without the search tool, rotating keys on quota errors."""
 
         last_error: Exception | None = None
         keys_tried = 0
-        total_keys = len(self._clients)
 
-        for offset in range(total_keys):
-            with self._lock:
-                index = (self._current_index + offset) % total_keys
-                key_name, client = self._clients[index]
-                if time.time() < self._key_blocked_until.get(key_name, 0):
-                    continue
+        for key_name, client, index in self._available_keys():
             keys_tried += 1
             started_at = time.time()
-            key_use_web = use_web
-
             try:
-                try:
-                    response = self._call(
-                        client,
-                        contents,
-                        system_prompt
-                        + (config.WEB_MODE_PROMPT if key_use_web else ""),
-                        key_use_web,
-                    )
-                except errors.APIError as exc:
-                    if key_use_web and _error_code(exc) != 400:
-                        with self._lock:
-                            self._web_blocked_until = (
-                                time.time() + self.web_cooldown_seconds
-                            )
-                        logger.warning("Web search failed; pausing it: %s", exc)
-                        key_use_web = False
-                        response = self._call(
-                            client,
-                            contents,
-                            system_prompt + config.WEB_UNAVAILABLE_PROMPT,
-                            False,
-                        )
-                    else:
-                        raise
-
-                answer = _response_text(response)
-                if not answer:
-                    raise GenerationError(f"{self.model} returned an empty answer.")
-
-                candidates = getattr(response, "candidates", None) or []
-                candidate = candidates[0] if candidates else None
-                if "MAX_TOKENS" in str(getattr(candidate, "finish_reason", "")):
-                    answer += "\n\n*(The answer was cut off. Ask me to continue.)*"
-
-                usage = getattr(response, "usage_metadata", None)
-                elapsed = time.time() - started_at
-                self._log_request(
-                    key_name=key_name,
-                    status="Success",
-                    elapsed=round(elapsed, 2),
-                    input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
-                    output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
-                )
+                response = self._call(client, contents, system_prompt, False)
+                answer = self._finish_response(response, key_name, started_at)
                 with self._lock:
                     self._current_index = index
-                logger.info("Gemini success: key=%s time=%.2fs", key_name, elapsed)
                 return answer
-
             except errors.APIError as exc:
                 last_error = exc
                 code = _error_code(exc)
                 if code == 429:
-                    with self._lock:
-                        self._key_blocked_until[key_name] = (
-                            time.time() + self.key_cooldown_seconds
-                        )
-                self._log_request(
-                    key_name=key_name,
-                    status="Failed",
-                    elapsed=round(time.time() - started_at, 2),
-                    error=f"API error {code}: {exc}",
-                )
-                logger.warning("Gemini API error: key=%s code=%s", key_name, code)
+                    self._block_key(key_name, started_at, exc)
+                else:
+                    self._log_request(
+                        key_name=key_name,
+                        status="Failed",
+                        elapsed=round(time.time() - started_at, 2),
+                        error=f"API error {code}: {exc}",
+                    )
+                    logger.warning(
+                        "Gemini API error: key=%s code=%s", key_name, code
+                    )
                 if code in (400, 404):
                     break  # a bad request or missing model affects every key
-
             except Exception as exc:  # network errors, timeouts, empty responses
                 last_error = exc
                 self._log_request(

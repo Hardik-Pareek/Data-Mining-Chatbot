@@ -1,17 +1,23 @@
 from chatbot.assistant import NO_QUESTION_REPLY, StudyAssistant
+from chatbot.gemini import GeneratedAnswer
 from chatbot.knowledge import Document, KnowledgeIndex
 
 
 class StubClientPool:
-    def __init__(self) -> None:
+    """Return a prepared answer and remember how it was asked for."""
+
+    def __init__(self, result: GeneratedAnswer | str = "Stub answer") -> None:
         self.calls = 0
+        self.result = result
+        self.use_web_flags: list[bool] = []
 
-    def generate(self, contents, system_prompt, use_web=False) -> str:
+    def generate(self, contents, system_prompt, use_web=False):
         self.calls += 1
-        return "Stub answer"
+        self.use_web_flags.append(use_web)
+        return self.result
 
 
-def _assistant() -> tuple[StudyAssistant, StubClientPool]:
+def _assistant(pool: StubClientPool | None = None) -> tuple[StudyAssistant, StubClientPool]:
     index = KnowledgeIndex.from_documents(
         [
             Document(
@@ -21,7 +27,7 @@ def _assistant() -> tuple[StudyAssistant, StubClientPool]:
             )
         ]
     )
-    pool = StubClientPool()
+    pool = pool or StubClientPool()
     return StudyAssistant(index, pool, system_prompt="test prompt", cache_size=8), pool
 
 
@@ -51,3 +57,81 @@ def test_unknown_mode_falls_back_to_default():
     answer = assistant.ask("What is market basket analysis?", mode="Does Not Exist")
     assert answer == "Stub answer"
     assert pool.calls == 1
+
+
+def test_web_mode_reports_when_search_was_unavailable():
+    fallback = GeneratedAnswer(
+        text="Notes-only answer",
+        web_requested=True,
+        web_used=False,
+        web_failure="the Google Search quota for this API key is used up",
+        web_error_code=429,
+    )
+    assistant, pool = _assistant(StubClientPool(fallback))
+
+    answer = assistant.ask(
+        "What is market basket analysis?", mode="Web Answer (Internet)"
+    )
+
+    assert "Web search unavailable" in answer
+    assert "quota" in answer
+    assert answer.endswith("Notes-only answer")
+    assert pool.use_web_flags == [True]
+
+
+def test_degraded_web_answer_is_not_cached():
+    fallback = GeneratedAnswer(
+        text="Notes-only answer",
+        web_requested=True,
+        web_failure="temporary failure",
+    )
+    assistant, pool = _assistant(StubClientPool(fallback))
+
+    assistant.ask("What is basket analysis?", mode="Web Answer (Internet)")
+    assistant.ask("What is basket analysis?", mode="Web Answer (Internet)")
+
+    assert pool.calls == 2
+
+
+def test_successful_web_answer_has_no_warning_and_is_cached():
+    grounded = GeneratedAnswer(
+        text="Grounded answer", web_requested=True, web_used=True
+    )
+    assistant, pool = _assistant(StubClientPool(grounded))
+
+    first = assistant.ask("What is basket analysis?", mode="Web Answer (Internet)")
+    second = assistant.ask("What is basket analysis?", mode="Web Answer (Internet)")
+
+    assert first == second == "Grounded answer"
+    assert "Web search unavailable" not in first
+    assert pool.calls == 1
+
+
+def test_prompt_does_not_ask_the_model_to_echo_the_mode():
+    prompt = StudyAssistant._build_prompt(
+        question="What is Apriori?",
+        mode="Exam Answer",
+        previous_text="No previous conversation.",
+        context="Apriori finds frequent itemsets.",
+        has_image=False,
+    )
+
+    assert "Selected study mode" not in prompt
+    assert "Do not repeat the task type" in prompt
+
+
+def test_web_quota_classification_is_reported_by_the_check():
+    class StubCheckPool(StubClientPool):
+        def generate(self, contents, system_prompt, use_web=False):
+            return GeneratedAnswer(
+                text="ok",
+                web_requested=True,
+                web_failure="quota used up",
+                web_error_code=429,
+            )
+
+    assistant, _ = _assistant(StubCheckPool())
+    result = assistant.check_web_search()
+
+    assert "Web search unavailable" in result
+    assert "429" in result

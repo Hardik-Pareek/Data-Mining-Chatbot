@@ -192,7 +192,6 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `MAX_OUTPUT_TOKENS` | `2048` | Gemini response limit. |
 | `REQUEST_TIMEOUT_MS` | `20000` | Per-request timeout. |
 | `KEY_COOLDOWN_SECONDS` | `90` | Key pause after a 429 quota error. |
-| `WEB_COOLDOWN_SECONDS` | `600` | Web-search pause after a failure. |
 | `ALLOW_PDF_UPLOAD` | `true` | Show the session PDF upload control. |
 | `MAX_PDF_UPLOAD_MB` | `20` | Upload size limit. |
 | `MAX_PDF_PAGES` | `400` | Pages parsed from an uploaded PDF. |
@@ -217,6 +216,11 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | **Web Answer (Internet)** | Current facts, tools, datasets, and real-world examples via Gemini + Google Search. |
 
 Every mode is instructed to include at least one practical example and to be honest when the notes do not support an answer. If the notes are silent, the assistant may answer from general knowledge, but it labels that part clearly as **General knowledge**.
+
+**Web Answer (Internet)** needs Google Search grounding and a billing-enabled
+Gemini API key. If grounding is unavailable, the app still answers from your notes
+and adds a short banner with the reason. Open **⚙️ Troubleshooting → Check web
+search** to test it and see the exact quota, billing, or support error.
 
 ---
 

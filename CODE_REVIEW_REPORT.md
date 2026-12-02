@@ -14,7 +14,7 @@ comments, and no automated tests or linting. The README was long but described
 the old single-file architecture.
 
 The application is now split into six focused modules with typed interfaces,
-documented naming rules, 14 offline tests, Ruff configuration, CI, and a complete
+documented naming rules, 24 offline tests, Ruff configuration, CI, and a complete
 README. The app still runs with the same command (`python app.py`) and keeps all
 seven study modes, image support, BM25 retrieval, key rotation, and the original
 UI design.
@@ -53,7 +53,7 @@ chatbot/gemini.py        # client pool, key rotation, web fallback
 chatbot/cache.py         # thread-safe LRU cache
 chatbot/assistant.py     # retrieval + prompt + generation + cache
 chatbot/ui.py            # Gradio components and event handlers
-tests/                   # 14 offline tests
+tests/                   # 24 offline tests
 .github/workflows/ci.yml # Ruff + Pytest on every push/PR
 ```
 
@@ -101,6 +101,9 @@ tests/                   # 14 offline tests
 | `show_error=True` exposed internals in production | Configurable `SHOW_ERRORS`, default `false` |
 | Uploaded file names could inject HTML | UI branding is HTML-escaped |
 | Invalid environment integers raised a raw `ValueError` | `_env_int` / `_env_float` now fail fast with the variable name and the accepted range |
+| Web search failure silently echoed a misleading prompt | `GeminiClientPool.generate` now returns `GeneratedAnswer`; web failures are classified, other keys are retried, and the UI shows an honest banner instead of injecting `WEB_UNAVAILABLE_PROMPT` |
+| Web fallback answers were cached as normal web answers | Degraded web answers are not cached, so a temporary outage does not poison the cache |
+| Prompt leaked internal mode label (`Selected study mode: ...`) | Prompt uses a neutral `TASK TYPE` label and explicitly tells the model not to repeat prompt/mode instructions |
 
 ### 2.5 UX and deployment improvements
 
@@ -112,6 +115,16 @@ tests/                   # 14 offline tests
 - Added optional `GRADIO_USERNAME` / `GRADIO_PASSWORD` basic auth.
 - Added `SHOW_ERRORS`, `MAX_CONTEXT_CHARS`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, and
   upload-limit environment variables.
+- Responsive UI: optional PDF/image inputs moved into an accordion, chat height
+  uses `dvh`, question inputs use 16px (no iOS zoom), primary controls have
+  44px+ touch targets, safe-area insets are respected, and the layout no longer
+  inherits Gradio's 32px mobile side padding.
+- Light/dark themes both use Gradio theme variables, so the orange/cream panels,
+  chat, and composer stay consistent in either scheme.
+- `Blocks(title=...)` gives the browser tab a useful title instead of `Gradio`.
+- Added a collapsible **Troubleshooting → Check web search** action that runs a
+  tiny grounded request and reports the exact reason (quota, billing, support,
+  or temporary failure).
 
 ### 2.6 Code-quality rules and tooling
 
@@ -145,6 +158,31 @@ tests/                   # 14 offline tests
 - Expanded `.env.example`.
 - Added this report.
 
+### 2.8 Web-search failure analysis
+
+A screenshot showed every Web Answer prefixed with a hard-coded note saying live
+web search was unavailable, even before the model answered. The note came from
+`WEB_UNAVAILABLE_PROMPT`, which was injected into the fallback request; the UI
+then displayed it as if the model had written it. The same prompt also exposed
+`Selected study mode: ...` because the task label was inside the user prompt.
+
+The new flow is:
+
+1. Try Google Search with the current key.
+2. If it fails, classify the error as quota (429), billing/permission (401/403),
+   unsupported request/model (400/404), or temporary/network.
+3. Retry the remaining keys for quota errors instead of disabling web globally on
+   the first failure.
+4. Fall back to notes-only answering, but return a `GeneratedAnswer` object so the
+   UI can add an accurate banner and the troubleshooting check can report the
+   real reason.
+5. Never cache a degraded web answer.
+
+The exact cause on the deployed Render service still depends on the API project:
+Gemini 3.5 Flash-Lite supports Google Search grounding, so a 429 means quota,
+while a 403 usually means billing/permissions. The **Check web search** button
+reports which one applies.
+
 ---
 
 ## 3. Verification Performed
@@ -152,7 +190,7 @@ tests/                   # 14 offline tests
 | Check | Result |
 |---|---|
 | `ruff check .` | Passed, 0 issues |
-| `pytest` | 14 passed |
+| `pytest` | 24 passed |
 | GitHub Actions `CI` workflow | Passed: lint + tests, no annotations |
 | `python -m compileall app.py chatbot tests` | Passed |
 | Build Gradio app on Gradio 6.33 | Passed |
@@ -161,6 +199,11 @@ tests/                   # 14 offline tests
 | Retrieval smoke test (“What is the Apriori algorithm?”) | Returned 4 relevant passages |
 | Session PDF upload smoke test | 42 pages / 113 chunks indexed |
 | Cache smoke test | Second identical question did not call the model |
+| Web-failure classification tests | Quota, billing, unsupported, and transient errors covered |
+| Degraded-web cache test | Second identical degraded Web Answer calls the model again |
+| Responsive layout audit in Brave | 320, 360, 390, 768, 844×390, and 1440px: no horizontal overflow |
+| Theme check | Light and dark colours verified on a 390px viewport |
+| Browser tab title | Shows the app name instead of `Gradio` |
 
 The server test used a dummy Gemini key, so no real model call was made. A live
 answer test requires the user's own key.
