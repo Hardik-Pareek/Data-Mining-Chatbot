@@ -13,3 +13,9 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
+      - key: ASSISTANT_SUBJECT
+        value: Data Mining
+      - key: ALLOW_PDF_UPLOAD
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO

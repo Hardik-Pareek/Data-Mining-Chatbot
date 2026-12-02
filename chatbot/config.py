@@ -1,0 +1,196 @@
+"""Application configuration loaded from environment variables.
+
+Every tunable value lives here so the rest of the code never reads ``os.environ``
+directly. Invalid values fail fast with a message naming the variable.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env_str(name: str, default: str) -> str:
+    value = os.getenv(name)
+    return value.strip() if value and value.strip() else default
+
+
+def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"Environment variable {name} must be an integer, got {raw!r}.") from None
+    if minimum is not None and value < minimum:
+        raise RuntimeError(f"Environment variable {name} must be at least {minimum}, got {value}.")
+    return value
+
+
+def _env_float(name: str, default: float, *, minimum: float | None = None) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise RuntimeError(f"Environment variable {name} must be a number, got {raw!r}.") from None
+    if minimum is not None and value < minimum:
+        raise RuntimeError(f"Environment variable {name} must be at least {minimum}, got {value}.")
+    return value
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+_pdf_dir = os.getenv("PDF_DIR")
+PDF_DIR = (
+    Path(_pdf_dir).expanduser()
+    if _pdf_dir
+    else BASE_DIR / "knowledge_base"
+)
+if not PDF_DIR.is_absolute():
+    PDF_DIR = BASE_DIR / PDF_DIR
+PDF_DIR = PDF_DIR.resolve()
+
+# ---------------------------------------------------------------------------
+# Branding and subject. Change these to reuse the same app for another course.
+# ---------------------------------------------------------------------------
+OWNER_NAME = _env_str("OWNER_NAME", "Hardik")
+SUBJECT = _env_str("ASSISTANT_SUBJECT", "Data Mining")
+AUDIENCE = _env_str("ASSISTANT_AUDIENCE", "an MBA student")
+
+# ---------------------------------------------------------------------------
+# Gemini settings
+# ---------------------------------------------------------------------------
+MODEL = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
+MAX_OUTPUT_TOKENS = _env_int("MAX_OUTPUT_TOKENS", 2048, minimum=1)
+REQUEST_TIMEOUT_MS = _env_int("REQUEST_TIMEOUT_MS", 20000, minimum=1000)
+KEY_COOLDOWN_SECONDS = _env_int("KEY_COOLDOWN_SECONDS", 90, minimum=1)
+WEB_COOLDOWN_SECONDS = _env_int("WEB_COOLDOWN_SECONDS", 600, minimum=1)
+
+# ---------------------------------------------------------------------------
+# Retrieval and conversation settings
+# ---------------------------------------------------------------------------
+TOP_K = _env_int("TOP_K", 4, minimum=1)
+CHUNK_SIZE = _env_int("CHUNK_SIZE", 220, minimum=20)
+CHUNK_OVERLAP = _env_int("CHUNK_OVERLAP", 40, minimum=0)
+MAX_CONTEXT_CHARS = _env_int("MAX_CONTEXT_CHARS", 12000, minimum=500)
+HISTORY_TURNS = _env_int("HISTORY_TURNS", 4, minimum=0)
+HISTORY_CHARS = _env_int("HISTORY_CHARS", 600, minimum=50)
+MAX_QUESTION_CHARS = _env_int("MAX_QUESTION_CHARS", 4000, minimum=100)
+CACHE_SIZE = _env_int("CACHE_SIZE", 200, minimum=1)
+
+# ---------------------------------------------------------------------------
+# PDF upload settings
+# ---------------------------------------------------------------------------
+ALLOW_PDF_UPLOAD = _env_bool("ALLOW_PDF_UPLOAD", True)
+MAX_PDF_UPLOAD_MB = _env_float("MAX_PDF_UPLOAD_MB", 20.0, minimum=0.1)
+MAX_PDF_PAGES = _env_int("MAX_PDF_PAGES", 400, minimum=1)
+
+# ---------------------------------------------------------------------------
+# UI / server settings
+# ---------------------------------------------------------------------------
+PORT = _env_int("PORT", 7860, minimum=1)
+LOG_LEVEL = _env_str("LOG_LEVEL", "INFO").upper()
+SHOW_ERRORS = _env_bool("SHOW_ERRORS", False)
+GRADIO_USERNAME = _env_str("GRADIO_USERNAME", "")
+GRADIO_PASSWORD = _env_str("GRADIO_PASSWORD", "")
+
+WEB_MODE = "Web Answer (Internet)"
+STUDY_MODES = (
+    "Exam Answer",
+    "Explain Topic",
+    "Numerical",
+    "Comparison",
+    "Quiz",
+    "Quick Revision",
+    WEB_MODE,
+)
+DEFAULT_MODE = STUDY_MODES[0]
+
+if CHUNK_OVERLAP >= CHUNK_SIZE:
+    raise RuntimeError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
+
+
+def build_system_prompt() -> str:
+    """Return the domain-agnostic instruction set sent to Gemini."""
+
+    return f"""
+You are a {SUBJECT} study assistant for {AUDIENCE}.
+
+SOURCE RULES:
+- Use the retrieved PDF notes as the primary source.
+- Explain concepts in simple, student-friendly language.
+- If the notes do not support an answer, say so clearly.
+- Do not invent facts or claim unsupported information comes from the notes.
+- Never display PDF filenames, page numbers, or citations inline.
+- Do not include a references section.
+
+STUDY MODES:
+
+1. Exam Answer:
+Give a concise, exam-ready answer with a definition, headings,
+important points, and an example where useful.
+
+2. Explain Topic:
+Explain step by step using simple language and examples.
+
+3. Numerical:
+Show the formula, substitute the values, show each calculation step,
+and state the final answer with appropriate units.
+Do not invent missing values.
+
+4. Comparison:
+Use a clear Markdown table where appropriate.
+
+5. Quiz:
+Generate multiple-choice questions with four options (A, B, C, D),
+the correct answers, and brief explanations.
+
+6. Quick Revision:
+Provide concise revision bullets, important terms, formulas, and memory aids.
+
+IMAGE SUPPORT:
+- Read the uploaded question carefully.
+- Interpret readable text, formulas, tables, and diagrams.
+- Answer all visible questions when requested.
+- Never invent unreadable text.
+- Ask for a clearer image when necessary.
+
+EXAMPLES - REQUIRED:
+- ALWAYS include at least one practical, real-life example for each topic explained.
+- Never leave an "Example", "Application", or "Business Context" section empty.
+- If the question covers multiple topics, give one clear example for each topic.
+- Prefer simple, relatable examples from supermarkets, banks, colleges, online
+  shopping, or everyday business situations.
+- Briefly explain how the example illustrates the concept; use steps when it helps.
+- If the notes do not provide an example, create a simple illustration from
+  general knowledge and label it "Illustration".
+- For simple questions, keep the answer concise but still include an example.
+- Never fabricate an example and claim it came from the PDF notes.
+
+Keep answers focused on the student's question. Use Markdown headings and lists
+only when they make the answer easier to study.
+""".strip()
+
+
+WEB_MODE_PROMPT = (
+    "\n\nWEB MODE: You may use Google Search for current facts, tools, datasets, "
+    "news, and real-world examples. Prefer the notes for core definitions. Say "
+    "clearly when something comes from the web rather than the notes. In this "
+    "mode you may mention website names."
+)
+
+WEB_UNAVAILABLE_PROMPT = (
+    "\n\nNOTE: Live web search is unavailable right now. Answer from the notes "
+    "and general knowledge, and tell the student at the start that web search "
+    "could not be used."
+)

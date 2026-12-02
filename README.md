@@ -1,281 +1,327 @@
-# AI-Powered Data Mining Chatbot
+# 📚 Data Mining AI Chatbot
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Hardik-018/Data-Mining-Chatbot/blob/main/Data_Mining_Chatbot.ipynb)
+> A PDF-grounded study assistant that answers questions from your own course notes — with citations hidden, examples included, and optional live web search.
 
-🌐 **Live Chatbot:** [https://data-mining-chatbot.netlify.app](https://data-mining-chatbot.netlify.app)
+[![Live App](https://img.shields.io/badge/Live%20App-data--mining--chatbot.netlify.app-f97316?style=for-the-badge&logo=netlify&logoColor=white)](https://data-mining-chatbot.netlify.app)
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Gradio](https://img.shields.io/badge/Gradio-5%20%7C%206-FF7C00?style=for-the-badge&logo=gradio&logoColor=white)](https://www.gradio.app/)
+[![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
+[![License](https://img.shields.io/badge/Use-Educational-6b7280?style=for-the-badge)](#license)
 
-💻 **GitHub Repository:** [https://github.com/Hardik-018/Data-Mining-Chatbot](https://github.com/Hardik-018/Data-Mining-Chatbot)
+**Live chatbot:** <https://data-mining-chatbot.netlify.app><br>
+**Repository:** <https://github.com/Hardik-Pareek/Data-Mining-Chatbot><br>
+**Notebook:** [Data_Mining_Chatbot.ipynb](Data_Mining_Chatbot.ipynb) · [Open in Colab](https://colab.research.google.com/github/Hardik-Pareek/Data-Mining-Chatbot/blob/main/Data_Mining_Chatbot.ipynb)
 
-An AI-powered study assistant designed to help students understand Data Mining concepts, practise numerical problems, prepare exam answers, revise important topics, and ask questions using their own course notes.
+---
 
-Built using **Python, Google Gemini API, BM25 Information Retrieval, PDF Processing, and Gradio**.
+## Overview
+
+This project is a study assistant built around **your PDF notes**, not around a generic chatbot. At startup it extracts text from every PDF in `knowledge_base/`, splits the text into overlapping chunks, and builds a BM25 search index. When a student asks a question, the most relevant passages are retrieved and passed to **Google Gemini** together with the selected study mode and recent conversation context.
+
+The default subject is **Data Mining**, but the app is deliberately subject-agnostic:
+
+- change `ASSISTANT_SUBJECT` to reuse it for another course;
+- point `PDF_DIR` at another notes folder;
+- or let a visitor upload their own PDF directly in the UI.
+
+The result is a small, deployable RAG (retrieval-augmented generation) application that runs locally, on Render, and inside the original Colab notebook.
+
+---
 
 ## Key Features
 
-- **PDF-based question answering:** Retrieves relevant passages from uploaded course notes using BM25 before generating an answer.
-- **Seven study modes:**
-  - Exam Answer
-  - Explain Topic
-  - Numerical
-  - Comparison
-  - Quiz
-  - Quick Revision
-  - Web Answer (Internet)
-- **Image-based questions:** Upload an image containing a question, formula, table, or diagram.
-- **Conversation context:** Uses recent chat history to support follow-up questions.
-- **Gemini API key rotation:** Supports multiple API keys configured through environment variables on Render and Google Colab Secrets in the notebook.
-- **Answer caching:** Stores recent text-question answers to reduce repeated API calls.
-- **Error logging:** Records application and API errors to help identify issues.
-- **Public chatbot access:** The application is publicly accessible through Netlify and does not require visitors to open Google Colab or provide their own Gemini API key.
-
-## Technology Stack
-
-| Technology | Purpose |
+| Feature | What it does |
 |---|---|
-| Python | Application and backend logic |
-| Google Gemini API (`google-genai`) | AI-generated explanations and answers |
-| Gradio | Interactive chatbot interface |
-| PyPDF | Extracts text from PDF course notes |
-| BM25 (`rank_bm25`) | Retrieves relevant note sections |
-| Pillow | Opens and processes uploaded question images |
-| Google Colab & Google Drive | Original notebook execution and study materials |
-| Render | Backend hosting and deployment |
-| Netlify | Frontend hosting and public chatbot access |
-| GitHub | Source-code management and version control |
+| **PDF-grounded answers** | Retrieves the best note passages with BM25 before calling Gemini. |
+| **Any subject** | `ASSISTANT_SUBJECT`, `ASSISTANT_AUDIENCE`, and `PDF_DIR` make the app reusable beyond Data Mining. |
+| **Upload a PDF in the chat** | Visitors can add a PDF for their own session; it is indexed in memory, never committed to the repo. |
+| **Seven study modes** | Exam Answer, Explain Topic, Numerical, Comparison, Quiz, Quick Revision, and Web Answer. |
+| **Image questions** | Upload a photo of a question, formula, table, or diagram and ask Gemini to solve it. |
+| **Conversation memory** | Recent turns are included so follow-ups like “explain that again” still work. |
+| **Multi-key rotation** | Uses `GEMINI_KEY_1` … `GEMINI_KEY_9` in round-robin order and cools down keys after quota errors. |
+| **Web fallback** | Web Answer mode uses Google Search through Gemini; if search fails, the app answers without it. |
+| **Answer cache** | LRU cache for repeated questions, keyed by notes, mode, and conversation context. |
+| **Defensive startup** | A broken or scanned PDF is skipped with a warning instead of crashing the whole app. |
+| **Optional password** | Set `GRADIO_USERNAME` and `GRADIO_PASSWORD` to keep a deployment private. |
+| **Quality tooling** | Ruff, Pytest, type hints, and documented naming rules. |
 
-## How It Works
+---
 
-The project uses a hybrid deployment architecture combining Netlify and Render.
+## Architecture
 
-### System Architecture
+```mermaid
+flowchart LR
+    Student([Student]) --> Netlify[Netlify landing page]
+    Student --> Local[Local Gradio app]
+    Netlify -->|embedded iframe| Render[Gradio app on Render]
 
-1. Students access the chatbot through the public Netlify website.
-2. Netlify displays the Gradio chatbot hosted on Render through an embedded interface.
-3. The Render backend runs the Python application and processes user questions.
-4. PyPDF extracts readable text from the PDF course materials stored in the `knowledge_base/` folder.
-5. The extracted text is split into overlapping chunks.
-6. BM25 ranks the chunks according to their relevance to the student's question.
-7. The most relevant passages, recent conversation context, and selected study mode are sent to Gemini.
-8. Gemini generates a response, which is displayed in the Gradio chatbot interface.
+    Render --> Assistant[StudyAssistant]
+    Local --> Assistant
 
-For **Web Answer (Internet)** mode, the backend can use Google Search through Gemini when the search tool is available. If web search fails, it falls back to a response without live search.
+    Assistant --> Retriever[BM25 retriever]
+    Retriever --> Notes[(knowledge_base/*.pdf)]
+    Retriever --> Upload[(Session PDF upload)]
 
-## Run the Project on Render and Netlify
+    Assistant --> Cache[Answer cache]
+    Assistant --> Gemini[Google Gemini]
+    Gemini -->|Web Answer mode| Search[Google Search]
 
-The chatbot is publicly deployed using a hybrid hosting setup.
+    Assistant --> UI[Gradio chat UI]
+    UI --> Student
+```
 
-**Live Application:** [Open Data Mining AI Chatbot](https://data-mining-chatbot.netlify.app)
+### Request flow
 
-### Deployment Architecture
+1. A PDF is loaded and its text is cleaned, chunked, and indexed with BM25.
+2. The student's question (plus the previous user turn) becomes the retrieval query.
+3. The top passages are de-duplicated and capped by `MAX_CONTEXT_CHARS`.
+4. A prompt containing the passages, mode, and recent history is sent to Gemini.
+5. The answer is cached and rendered in the Gradio chat window.
 
-| Platform | Responsibility |
-|---|---|
-| Netlify | Hosts the public landing page and embeds the chatbot |
-| Render | Runs the Python backend and Gradio application |
-| GitHub | Stores the project source code and deployment files |
-| Google Gemini API | Generates AI-powered responses |
+---
 
-### Important Deployment Notes
+## Project Structure
 
-- The application runs using the Python backend in `app.py`.
-- Dependencies are installed using `requirements.txt`.
-- Gemini API keys are configured through Render's Environment Variables section.
-- Course-note PDFs are stored in the `knowledge_base/` folder.
-- Gradio provides the interactive chatbot interface.
-- Netlify displays the chatbot directly without requiring visitors to access Render separately.
-- Render automatically deploys the application when changes are committed to the connected GitHub branch.
-- Netlify automatically deploys the frontend when changes are committed to its connected GitHub repository.
+```text
+Data-Mining-Chatbot/
+├── app.py                      # Composition root: logging, index, pool, launch
+├── chatbot/
+│   ├── __init__.py
+│   ├── config.py               # Env vars, defaults, system prompt, study modes
+│   ├── knowledge.py            # PDF loading, chunking, BM25, PDF uploads
+│   ├── gemini.py               # Client pool, key rotation, web fallback
+│   ├── cache.py                # Thread-safe LRU answer cache
+│   ├── assistant.py            # Retrieval + generation + caching
+│   └── ui.py                   # Gradio layout and event handlers
+├── knowledge_base/             # Course PDFs indexed at startup
+│   ├── data_mining_notes.pdf
+│   ├── data_mining_Notes (1).pdf
+│   └── README.txt
+├── netlify/index.html          # Public landing page with loading screen
+├── tests/                      # Offline unit tests
+├── .github/workflows/ci.yml    # Ruff + Pytest on every push
+├── .env.example
+├── .editorconfig
+├── pyproject.toml              # Ruff + Pytest configuration
+├── requirements.txt
+├── requirements-dev.txt
+├── render.yaml
+├── Data_Mining_Chatbot.ipynb   # Original Colab version
+├── README.md
+├── README_DEPLOYMENT.md
+├── CONTRIBUTING.md             # Coding and naming rules
+└── CODE_REVIEW_REPORT.md       # What changed and what remains
+```
 
-**Free Hosting Limitation:** The Render free instance may spin down after periods of inactivity. The first request after inactivity can take approximately 50 seconds or longer to respond.
+---
 
-## Run the Project Locally
+## Quick Start (Local)
 
-### 1. Clone the repository
+### 1. Clone and create a virtual environment
 
 ```bash
-git clone https://github.com/Hardik-018/Data-Mining-Chatbot.git
+git clone https://github.com/Hardik-Pareek/Data-Mining-Chatbot.git
 cd Data-Mining-Chatbot
+
+python -m venv .venv
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# macOS / Linux:
+source .venv/bin/activate
 ```
 
 ### 2. Install dependencies
-
-Run the following command:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Configure your own Gemini API key
+### 3. Configure a Gemini API key
 
-This project requires a Gemini API key.
+Get a key from [Google AI Studio](https://aistudio.google.com/apikey), then set it in your shell.
 
-1. Obtain your API key through [Google AI Studio](https://aistudio.google.com/apikey).
-2. Configure an environment variable named `GEMINI_KEY_1`.
-3. Add your API key as its value.
+**PowerShell**
 
-The application also supports additional keys named `GEMINI_KEY_2`, `GEMINI_KEY_3`, and so on, if you choose to configure multiple keys.
-
-**Every user running the project independently must provide and manage their own Gemini API key.** The author's API keys are not included in this repository.
-
-Visitors using the publicly hosted chatbot do not need to provide their own API key.
-
-Gemini API usage is subject to Google's quotas, pricing, and terms.
-
-Never paste API keys directly into the Python code or commit them to GitHub.
-
-### 4. Add PDF notes
-
-Place your readable PDF course materials inside the following folder:
-
-```text
-knowledge_base/
-├── data_mining_notes.pdf
-└── data_mining_Notes (1).pdf
+```powershell
+$env:GEMINI_API_KEY = "your-key-here"
 ```
 
-You can add your own PDF files to this folder. The retrieval pipeline expects readable/selectable PDF text. Scanned PDFs may not work correctly because OCR is not included.
+**macOS / Linux**
 
-### 5. Run the chatbot
+```bash
+export GEMINI_API_KEY="your-key-here"
+```
 
-Run the following command:
+Copy `.env.example` to `.env` for reference, but the app reads real environment variables — it does not load `.env` automatically. Never commit a real key.
+
+### 4. Add your PDFs
+
+Put readable (selectable-text) PDFs in `knowledge_base/`. The app indexes every `*.pdf` at startup. You can also use the **Add your own PDF notes** control in the UI for a session-only upload.
+
+### 5. Run
 
 ```bash
 python app.py
 ```
 
-The Gradio application will start and provide a local URL through which you can access the chatbot.
-
-## Run the Project in Google Colab
-
-The original notebook is also available for users who want to explore the project or run it independently.
-
-### 1. Open the notebook
-
-Download `Data_Mining_Chatbot.ipynb` from this repository and open it in [Google Colab](https://colab.research.google.com/).
-
-### 2. Install dependencies
-
-Run the notebook's dependency-installation cell, or install the packages from this repository:
-
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Configure your own Gemini API key
-
-This project requires a Gemini API key.
-
-1. Obtain your own API key through [Google AI Studio](https://aistudio.google.com/apikey).
-2. In Google Colab, open the **Secrets** panel.
-3. Add your key as a secret named `GEMINI_KEY_1`.
-4. Enable notebook access for that secret.
-
-The notebook also supports additional secrets named `GEMINI_KEY_2`, `GEMINI_KEY_3`, and so on, up to `GEMINI_KEY_9`, if you choose to configure multiple keys. It also supports the older single-secret name `GEMINI_API_KEY`.
-
-**Every user must provide and manage their own Gemini API key.** The author's API keys are not included in this repository and are not shared with people who download the notebook.
-
-Never paste API keys directly into the notebook or commit them to GitHub.
-
-### 4. Connect your own Google Drive and add PDF notes
-
-Run the notebook's Google Drive connection cell and authorize access using your own Google account.
-
-Create this folder in the root of your Google Drive:
-
-```text
-MyDrive/
-└── DataMiningChatbot/
-    ├── data_mining_notes.pdf
-    └── data_mining_Notes (1).pdf
-```
-
-The current notebook expects both PDF files with these exact filenames. Add your own PDF files using those names, or update the file paths in the notebook to match your filenames.
-
-**Each user must connect their own Google Drive and provide their own PDF materials.** Downloading this notebook does not give anyone access to the author's Drive, files, or account.
-
-The current retrieval pipeline expects readable/selectable PDF text. Scanned PDFs may not work correctly because OCR is not included.
-
-### 5. Run the notebook cells in order
-
-Run each cell from top to bottom:
-
-1. Install packages.
-2. Connect Google Drive, load API keys, and verify PDF files.
-3. Build the PDF retrieval and Gemini backend.
-4. Create the Gradio chatbot interface.
-5. Launch the chatbot.
-
-The launch cell uses Gradio sharing to provide a temporary link to the running application. Anyone with access to an active public share link may be able to interact with that running app. Do not enter confidential information into a public session.
-
-## Configuration Notes and Limitations
-
-- The application uses the Gemini model configured in its backend code.
-- Answer length, request timeout, API-key cooldown, retrieved PDF passages, conversation history, and answer-cache size are configured in the application.
-- Gemini availability, quotas, and usage limits depend on the user's account and Google's current policies.
-- The PDF retrieval pipeline expects readable PDF text; OCR for scanned documents is not included.
-- The deployed application runs independently of Google Colab.
-- The Render free instance may spin down after inactivity, resulting in a wake-up delay.
-- The original notebook continues to support Google Colab and Google Drive as an alternative execution method.
-- The public chatbot can be accessed through the Netlify website, while the backend is hosted separately on Render.
-
-## Repository Structure
-
-```text
-Data-Mining-Chatbot/
-├── knowledge_base/
-│   ├── data_mining_notes.pdf
-│   └── data_mining_Notes (1).pdf
-│
-├── netlify/
-│   └── index.html
-│
-├── .env.example
-├── .gitignore
-├── Data_Mining_Chatbot.ipynb
-├── README.md
-├── README_DEPLOYMENT.md
-├── app.py
-├── render.yaml
-└── requirements.txt
-```
-
-The `knowledge_base/` folder contains the course-note PDFs used by the deployed chatbot. The `netlify/` folder contains the frontend landing page hosted on Netlify.
-
-## Security and Privacy
-
-- Store Gemini API keys in Render Environment Variables or Google Colab Secrets.
-- Do not commit API keys, passwords, private logs, or personal information.
-- Do not upload course PDFs or copyrighted material unless you have permission to share them.
-- Users running the notebook independently should connect their own Google Drive and use documents they are authorized to access.
-- The public chatbot link may be accessed by anyone who has the URL.
-- Do not enter confidential or sensitive information into a publicly accessible chatbot.
-- Clear notebook outputs before publishing if they contain file paths, logs, credentials, personal information, or temporary share links.
-
-## Future Enhancements
-
-- Add OCR support for scanned PDFs.
-- Improve retrieval accuracy and evaluate answer quality.
-- Explore additional AI model integrations.
-- Add more course materials and study resources.
-- Improve response evaluation and reliability.
-
-## Study Resources
-
-The chatbot uses PDF-based study materials to retrieve relevant information and generate answers.
-
-The following resources are provided for educational purposes:
-
-- [Data Mining Notes – PDF 1](https://drive.google.com/file/d/10HXr0TDsLY4w_4-L_Qol4ZxEbD_YAnUL/view?usp=sharing)
-- [Data Mining Notes – PDF 2](https://drive.google.com/file/d/1mnNy6Kgv7c3avfSBk6cRGe6MB-Zc3unX/view?usp=drive_link)
-
-## Author
-
-**Hardik Pareek**  
-MBA Finance & Data Science and AI  
-Amity University Rajasthan
-
-GitHub: [Hardik-018](https://github.com/Hardik-018)
+Open the local URL printed by Gradio (default: <http://localhost:7860>).
 
 ---
 
-If you find this project useful, feel free to explore the notebook and share feedback.
+## Configuration
+
+All settings are optional except a Gemini key. Values are read once at startup.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | — | Single Gemini key. |
+| `GEMINI_KEY_1` … `GEMINI_KEY_9` | — | Optional key pool; takes priority over `GEMINI_API_KEY`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name. |
+| `PDF_DIR` | `./knowledge_base` | Folder containing startup PDFs. |
+| `OWNER_NAME` | `Hardik` | Name shown in the UI. |
+| `ASSISTANT_SUBJECT` | `Data Mining` | Subject used in the brand, greeting, and prompt. |
+| `ASSISTANT_AUDIENCE` | `an MBA student` | Audience described in the system prompt. |
+| `TOP_K` | `4` | Passages retrieved per question. |
+| `CHUNK_SIZE` | `220` | Words per retrieval chunk. |
+| `CHUNK_OVERLAP` | `40` | Overlap between chunks. |
+| `MAX_CONTEXT_CHARS` | `12000` | Maximum retrieved text sent to Gemini. |
+| `HISTORY_TURNS` | `4` | Previous messages included in the prompt. |
+| `HISTORY_CHARS` | `600` | Characters kept per previous message. |
+| `MAX_QUESTION_CHARS` | `4000` | Question length limit. |
+| `CACHE_SIZE` | `200` | Maximum cached answers. |
+| `MAX_OUTPUT_TOKENS` | `2048` | Gemini response limit. |
+| `REQUEST_TIMEOUT_MS` | `20000` | Per-request timeout. |
+| `KEY_COOLDOWN_SECONDS` | `90` | Key pause after a 429 quota error. |
+| `WEB_COOLDOWN_SECONDS` | `600` | Web-search pause after a failure. |
+| `ALLOW_PDF_UPLOAD` | `true` | Show the session PDF upload control. |
+| `MAX_PDF_UPLOAD_MB` | `20` | Upload size limit. |
+| `MAX_PDF_PAGES` | `400` | Pages parsed from an uploaded PDF. |
+| `GRADIO_USERNAME` | — | Basic-auth username (set with password). |
+| `GRADIO_PASSWORD` | — | Basic-auth password. |
+| `SHOW_ERRORS` | `false` | Show raw Gradio error details (local debugging only). |
+| `LOG_LEVEL` | `INFO` | Python logging level. |
+| `PORT` | `7860` | Server port; Render sets this automatically. |
+
+---
+
+## Study Modes
+
+| Mode | Best for |
+|---|---|
+| **Exam Answer** | Concise, structured answers with definitions and key points. |
+| **Explain Topic** | Step-by-step explanations in simple language. |
+| **Numerical** | Formula → substitution → calculation → final answer. |
+| **Comparison** | Side-by-side Markdown tables. |
+| **Quiz** | Multiple-choice questions with answers and explanations. |
+| **Quick Revision** | Bullet points, terms, formulas, and memory aids. |
+| **Web Answer (Internet)** | Current facts, tools, datasets, and real-world examples via Gemini + Google Search. |
+
+Every mode is instructed to include at least one practical example and to be honest when the notes do not support an answer.
+
+---
+
+## Deploy to Render + Netlify
+
+The public deployment uses a static Netlify landing page that embeds the Gradio app running on Render.
+
+### Backend on Render
+
+1. Create a **New → Web Service** and connect this repository.
+2. Runtime: **Python**.
+3. Build command: `pip install -r requirements.txt`.
+4. Start command: `python app.py`.
+5. Add `GEMINI_API_KEY` (or `GEMINI_KEY_1` … `GEMINI_KEY_9`) under **Environment**.
+6. Deploy and copy the service URL, for example `https://your-service.onrender.com`.
+
+`render.yaml` is included as a reference. The dashboard flow above is the simplest beginner route.
+
+### Frontend on Netlify
+
+1. Open `netlify/index.html` and update `CHATBOT_URL` near the bottom of the file to your Render URL.
+2. In Netlify, choose **Add new site → Import an existing project**.
+3. Leave the build command blank and set the publish directory to `netlify`.
+4. Deploy.
+
+### Free-tier notes
+
+- Render free services spin down after inactivity; the first request may take ~50 seconds.
+- The Render filesystem is ephemeral. Startup PDFs should live in the repository (only if you have permission to publish them) or in persistent storage.
+- Netlify only serves the static page; all Python, Gemini, retrieval, and image work happens on Render.
+- Do not use uptime pings to bypass Render's free-tier sleep policy.
+
+More detail: [README_DEPLOYMENT.md](README_DEPLOYMENT.md).
+
+---
+
+## Run the Original Colab Notebook
+
+`Data_Mining_Chatbot.ipynb` is the original single-notebook version. It connects to Google Drive, reads keys from Colab **Secrets**, and uses Gradio sharing.
+
+1. Open the notebook in Colab.
+2. Add `GEMINI_KEY_1` in **Secrets** and enable notebook access.
+3. Mount your own Drive and place the PDFs in `MyDrive/DataMiningChatbot/`.
+4. Run the cells in order.
+
+The deployed web app does **not** depend on Colab.
+
+---
+
+## Quality Checks
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+The coding rules — naming, module boundaries, error handling, and review checklist — are documented in [CONTRIBUTING.md](CONTRIBUTING.md). The refactor notes and remaining recommendations are in [CODE_REVIEW_REPORT.md](CODE_REVIEW_REPORT.md).
+
+---
+
+## Security and Privacy
+
+- Keys are read only from environment variables or Colab Secrets. They are never sent to the browser or written to disk.
+- Do not commit `.env`, logs, notebooks with secrets, or private course material.
+- The public URL can be opened by anyone. Set `GRADIO_USERNAME` and `GRADIO_PASSWORD` for a private deployment.
+- Uploaded PDFs are stored in the OS temporary directory for the process lifetime only.
+- Visitor prompts and uploaded files are processed by Google Gemini according to Google's terms and quotas.
+- Do not enter confidential information into a public deployment.
+
+---
+
+## Limitations
+
+- **Scanned PDFs need OCR.** The pipeline extracts selectable text only.
+- **Retrieval is lexical (BM25), not semantic.** Very different wording for the same concept may be missed; embeddings would improve recall.
+- **Web search depends on the Gemini model and quota.** It can be unavailable even when the rest of the app works.
+- **The free Render instance sleeps.** Expect a cold-start delay.
+- **The answer cache is in memory.** It resets whenever the process restarts.
+- **No conversation database.** History lives only in the browser session.
+
+---
+
+## Roadmap
+
+- [ ] Add OCR for scanned PDFs (for example, `pytesseract` or a managed OCR service).
+- [ ] Add hybrid retrieval (BM25 + embeddings) and a small evaluation set.
+- [ ] Add streaming responses for faster perceived answers.
+- [ ] Add per-session rate limiting and upload quotas.
+- [ ] Add structured answer feedback (helpful / not helpful).
+- [ ] Add Docker support and a CI workflow for Ruff + Pytest.
+- [ ] Add more study modes and export-to-PDF revision sheets.
+
+---
+
+## Author
+
+**Hardik Pareek**<br>
+MBA Finance & Data Science and AI<br>
+Amity University Rajasthan
+
+GitHub: [@Hardik-Pareek](https://github.com/Hardik-Pareek)
+
+---
+
+## License
+
+This project is shared for educational use. The code is free to learn from; the course PDFs, notes, and branding belong to their respective owners. Add a formal license (for example MIT) if you plan to distribute the project more broadly.

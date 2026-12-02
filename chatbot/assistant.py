@@ -1,0 +1,272 @@
+"""High-level study assistant: retrieval + Gemini + caching."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+from collections import OrderedDict
+from collections.abc import Sequence
+from pathlib import Path
+
+from PIL import Image
+
+from . import config
+from .cache import AnswerCache
+from .gemini import AllKeysCoolingDownError, GeminiClientPool
+from .knowledge import KnowledgeIndex, UploadedPdf, ingest_uploaded_pdf
+
+logger = logging.getLogger(__name__)
+
+GREETING_REPLY = (
+    "Hello! 👋 Welcome to your {subject} study assistant. "
+    "What would you like to learn today?"
+)
+THANKS_REPLY = "You're welcome! Ask me another question."
+NO_QUESTION_REPLY = "Please type a question or upload an image."
+QUOTA_REPLY = (
+    "All API keys are over their quota right now. "
+    "Please wait a minute or two and try again."
+)
+GENERIC_ERROR_REPLY = (
+    "Sorry, I couldn't generate a response right now. Please try again. "
+    "If the problem continues, check the server logs and your Gemini API "
+    "key/quota settings."
+)
+
+GREETINGS = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "hii",
+        "hiii",
+        "good morning",
+        "good afternoon",
+        "good evening",
+    }
+)
+THANKS = frozenset({"thanks", "thank you", "thankyou"})
+
+MAX_UPLOADED_INDEXES = 8
+MAX_COMBINED_INDEXES = 8
+
+
+class StudyAssistant:
+    """Combine a PDF index, a Gemini client pool, and an answer cache."""
+
+    def __init__(
+        self,
+        index: KnowledgeIndex,
+        client_pool: GeminiClientPool,
+        *,
+        system_prompt: str | None = None,
+        cache_size: int = config.CACHE_SIZE,
+    ):
+        self.index = index
+        self.client_pool = client_pool
+        self.system_prompt = system_prompt or config.build_system_prompt()
+        self._cache: AnswerCache[str] = AnswerCache(cache_size)
+        self._uploaded_indexes: OrderedDict[str, KnowledgeIndex] = OrderedDict()
+        self._combined_indexes: OrderedDict[tuple[str, ...], KnowledgeIndex] = (
+            OrderedDict()
+        )
+        self._uploaded_lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Visitor-uploaded PDFs
+    # ------------------------------------------------------------------
+    def register_pdf(self, source_path: str | Path) -> UploadedPdf:
+        """Validate and index an uploaded PDF, returning metadata to store."""
+
+        uploaded = ingest_uploaded_pdf(source_path)
+        with self._uploaded_lock:
+            self._uploaded_indexes[uploaded.digest] = uploaded.index
+            self._uploaded_indexes.move_to_end(uploaded.digest)
+            while len(self._uploaded_indexes) > MAX_UPLOADED_INDEXES:
+                self._uploaded_indexes.popitem(last=False)
+        logger.info(
+            "Indexed uploaded PDF %s (%s chunks, %s pages)",
+            uploaded.original_name,
+            uploaded.chunk_count,
+            uploaded.page_count,
+        )
+        return uploaded
+
+    def _index_for(self, pdf_ids: Sequence[str] | None) -> KnowledgeIndex:
+        if not pdf_ids:
+            return self.index
+
+        combined_key = tuple(sorted(set(pdf_ids)))
+        with self._uploaded_lock:
+            cached = self._combined_indexes.get(combined_key)
+            if cached is not None:
+                self._combined_indexes.move_to_end(combined_key)
+                return cached
+            extras = [
+                self._uploaded_indexes[pdf_id]
+                for pdf_id in combined_key
+                if pdf_id in self._uploaded_indexes
+            ]
+
+        if not extras:
+            return self.index
+
+        combined = KnowledgeIndex.combine([self.index, *extras])
+        with self._uploaded_lock:
+            self._combined_indexes[combined_key] = combined
+            self._combined_indexes.move_to_end(combined_key)
+            while len(self._combined_indexes) > MAX_COMBINED_INDEXES:
+                self._combined_indexes.popitem(last=False)
+        return combined
+
+    # ------------------------------------------------------------------
+    # Conversation helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _read_history(history: Sequence[object] | None) -> tuple[str, str]:
+        """Return ``(formatted_history, last_user_message)``."""
+
+        lines: list[str] = []
+        last_user = ""
+
+        for item in (history or [])[-config.HISTORY_TURNS :]:
+            if isinstance(item, dict):
+                role = str(item.get("role", ""))
+                content = item.get("content", "")
+                if role in {"user", "assistant"} and isinstance(content, str):
+                    content = content[: config.HISTORY_CHARS]
+                    lines.append(f"{role.title()}: {content}")
+                    if role == "user":
+                        last_user = content
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                # Legacy Gradio history format: [user_message, assistant_message]
+                user_text = str(item[0] or "")[: config.HISTORY_CHARS]
+                assistant_text = str(item[1] or "")[: config.HISTORY_CHARS]
+                if user_text:
+                    lines.append(f"User: {user_text}")
+                    last_user = user_text
+                if assistant_text:
+                    lines.append(f"Assistant: {assistant_text}")
+
+        return "\n".join(lines) or "No previous conversation.", last_user
+
+    @staticmethod
+    def _clean_question(question: str | None) -> str:
+        cleaned = (question or "").strip()
+        if len(cleaned) > config.MAX_QUESTION_CHARS:
+            cleaned = cleaned[: config.MAX_QUESTION_CHARS].rstrip()
+        return cleaned
+
+    @staticmethod
+    def _build_prompt(
+        question: str,
+        mode: str,
+        previous_text: str,
+        context: str,
+        has_image: bool,
+    ) -> str:
+        return f"""
+Selected study mode: {mode}
+
+Previous conversation:
+{previous_text}
+
+Student's current question:
+{question}
+
+Relevant passages retrieved from the course notes:
+{context}
+
+Instructions:
+1. Answer the current question in the selected study mode.
+2. Use the retrieved passages as the primary source. If none are relevant, say so honestly.
+3. {"If an image is attached, inspect it and answer its visible questions." if has_image else "No image is attached."}
+4. Follow the mode rules and example rules in your system instructions.
+""".strip()
+
+    # ------------------------------------------------------------------
+    # Main entry point used by the UI
+    # ------------------------------------------------------------------
+    def ask(
+        self,
+        question: str,
+        history: Sequence[object] | None = None,
+        mode: str = config.DEFAULT_MODE,
+        image_path: str | Path | None = None,
+        pdf_ids: Sequence[str] | None = None,
+    ) -> str:
+        question = self._clean_question(question)
+
+        if not question and not image_path:
+            return NO_QUESTION_REPLY
+
+        if image_path and not question:
+            question = "Read the question or questions in the uploaded image and answer them."
+
+        if mode not in config.STUDY_MODES:
+            mode = config.DEFAULT_MODE
+
+        greeting = question.lower().strip(" !.,?")
+        if not image_path and not pdf_ids:
+            if greeting in GREETINGS:
+                return GREETING_REPLY.format(subject=config.SUBJECT)
+            if greeting in THANKS:
+                return THANKS_REPLY
+
+        try:
+            previous_text, last_user = self._read_history(history)
+            index = self._index_for(pdf_ids)
+
+            cache_key = None
+            if not image_path:
+                cache_key = hashlib.sha256(
+                    "|".join(
+                        [
+                            config.MODEL,
+                            mode,
+                            question.lower(),
+                            previous_text,
+                            index.fingerprint,
+                        ]
+                    ).encode("utf-8")
+                ).hexdigest()
+                cached = self._cache.get(cache_key)
+                if cached:
+                    logger.info("Cache hit. Mode: %s", mode)
+                    return cached
+
+            context, _chunks = index.retrieve(question, last_user)
+            prompt = self._build_prompt(
+                question=question,
+                mode=mode,
+                previous_text=previous_text,
+                context=context,
+                has_image=bool(image_path),
+            )
+            contents: list[object] = [prompt]
+
+            if image_path:
+                with Image.open(image_path) as image:
+                    prepared_image = image.convert("RGB")
+                    prepared_image.thumbnail((1280, 1280))  # fewer image tokens
+                    contents.append(prepared_image.copy())
+
+            answer = self.client_pool.generate(
+                contents,
+                self.system_prompt,
+                use_web=(mode == config.WEB_MODE),
+            )
+
+            if cache_key:
+                self._cache.put(cache_key, answer)
+
+            logger.info("Answer generated. Mode: %s", mode)
+            return answer
+
+        except AllKeysCoolingDownError:
+            logger.warning("All Gemini keys are cooling down.")
+            return QUOTA_REPLY
+        except Exception:
+            logger.exception("Answer generation failed. Mode: %s", mode)
+            return GENERIC_ERROR_REPLY

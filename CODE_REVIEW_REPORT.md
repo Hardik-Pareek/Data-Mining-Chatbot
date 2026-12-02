@@ -1,0 +1,232 @@
+# Code Review and Improvement Report
+
+**Project:** Data Mining AI Chatbot<br>
+**Date:** 2026-12-02<br>
+**Scope:** Full repository review, refactor, documentation, quality tooling, and deployment verification.
+
+---
+
+## 1. Executive Summary
+
+The project worked, but almost all logic lived in one 785-line `app.py` with
+module-level globals, mixed responsibilities, duplicated imports, Colab cell
+comments, and no automated tests or linting. The README was long but described
+the old single-file architecture.
+
+The application is now split into six focused modules with typed interfaces,
+documented naming rules, 14 offline tests, Ruff configuration, CI, and a complete
+README. The app still runs with the same command (`python app.py`) and keeps all
+seven study modes, image support, BM25 retrieval, key rotation, and the original
+UI design.
+
+It is also now genuinely reusable for **any subject or PDF**, not only Data
+Mining:
+
+- `ASSISTANT_SUBJECT`, `ASSISTANT_AUDIENCE`, and `PDF_DIR` make the prompt and
+  branding configurable.
+- A visitor can upload their own PDF in the chat, and it is indexed for that
+  session only.
+- Retrieval now survives tiny knowledge bases and cleans PDF text before
+  indexing.
+
+---
+
+## 2. What Changed
+
+### 2.1 Architecture
+
+| Before | After |
+|---|---|
+| 785-line `app.py` containing config, logging, PDF parsing, retrieval, Gemini, cache, CSS, UI, and launch | `app.py` is a ~60-line composition root; logic lives in `chatbot/` |
+| Duplicate imports and Colab `CELL 4` / `CELL 5` comments | Clear module docstrings and boundaries |
+| Global mutable state (`documents`, `chunks`, `_cache`, `_current_key_index`) | `KnowledgeIndex`, `GeminiClientPool`, `AnswerCache`, and `StudyAssistant` objects |
+| No type hints | Type hints on public functions and data objects |
+| `print()` startup messages | Structured logging with timestamps, levels, and module names |
+
+New files:
+
+```text
+chatbot/__init__.py
+chatbot/config.py        # env vars, defaults, system prompt, study modes
+chatbot/knowledge.py     # PDF loading, cleaning, chunking, BM25, uploads
+chatbot/gemini.py        # client pool, key rotation, web fallback
+chatbot/cache.py         # thread-safe LRU cache
+chatbot/assistant.py     # retrieval + prompt + generation + cache
+chatbot/ui.py            # Gradio components and event handlers
+tests/                   # 14 offline tests
+.github/workflows/ci.yml # Ruff + Pytest on every push/PR
+```
+
+### 2.2 Support for any subject or PDF
+
+- Added `ASSISTANT_SUBJECT`, `ASSISTANT_AUDIENCE`, and `OWNER_NAME` environment
+  variables.
+- Rewrote the system prompt to describe a generic study assistant for a
+  configurable subject instead of hard-coding Data Mining.
+- Added a session PDF upload control:
+  - validates the `%PDF` header;
+  - enforces `MAX_PDF_UPLOAD_MB` and `MAX_PDF_PAGES`;
+  - rejects scanned/empty PDFs with a clear message;
+  - stores uploads in the OS temp directory, never in the repository;
+  - caches up to eight uploaded indexes per process.
+- Added case-insensitive `.PDF` discovery in `knowledge_base/`.
+
+### 2.3 Retrieval quality
+
+- Clean PDF text (control characters, non-breaking spaces, excessive blank lines)
+  before chunking.
+- Added light plural normalisation (`algorithms` → `algorithm`, `classes` →
+  `class`, `business` → `business`).
+- Added a token-overlap fallback when BM25 produces all-zero scores on a tiny
+  corpus.
+- Retrieve the top candidates with `heapq.nlargest` instead of sorting every
+  chunk.
+- De-duplicate passages and cap context by `MAX_CONTEXT_CHARS`.
+- Allow at most two chunks per page to avoid one long page dominating the context.
+- Cache the combined base + uploaded index per set of PDF IDs.
+- Include the index fingerprint in the cache key so answers cannot go stale after
+  notes change.
+
+### 2.4 Correctness and reliability fixes
+
+| Issue | Fix |
+|---|---|
+| One unreadable/encrypted PDF crashed startup | `load_documents` skips it with a warning and continues |
+| Corrupt pages crashed extraction | Each page is parsed defensively |
+| `_log_async` was not async | Renamed to `_log_request` |
+| Key rotation globals were race-prone | Guarded shared state with a lock |
+| Cache could return answers for old PDF content | Cache key now includes the index fingerprint |
+| `gr.Blocks(theme/css/head)` is removed in Gradio 6.0 | Version-aware launch: attributes go to `launch()` on v6, `Blocks()` on v5 |
+| `type="messages"` is removed in Gradio 6 | Only passed on Gradio 5 |
+| `show_error=True` exposed internals in production | Configurable `SHOW_ERRORS`, default `false` |
+| Uploaded file names could inject HTML | UI branding is HTML-escaped |
+| Invalid environment integers raised a raw `ValueError` | `_env_int` / `_env_float` now fail fast with the variable name and the accepted range |
+
+### 2.5 UX and deployment improvements
+
+- Added a fallback “Open the chatbot in a new tab” link on the Netlify loading
+  screen.
+- Added a 45-second “still waking up” message for Render cold starts.
+- Made the Render URL a single `CHATBOT_URL` constant in `netlify/index.html`.
+- Added a meta description and preserved the responsive loading screen.
+- Added optional `GRADIO_USERNAME` / `GRADIO_PASSWORD` basic auth.
+- Added `SHOW_ERRORS`, `MAX_CONTEXT_CHARS`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, and
+  upload-limit environment variables.
+
+### 2.6 Code-quality rules and tooling
+
+- `pyproject.toml`: Ruff rules (`E`, `F`, `I`, `N`, `UP`, `B`, `SIM`, `C4`,
+  `RUF`) and Pytest configuration.
+- `.editorconfig`: UTF-8, LF, 4-space Python indent.
+- `CONTRIBUTING.md`: naming table, module boundaries, error-handling rules,
+  prompt rules, test rules, security rules, and PR checklist.
+- `requirements-dev.txt`: Pytest and Ruff.
+- `.github/workflows/ci.yml`: lint and test on push/PR.
+- `.gitignore`: virtualenvs, tooling caches, coverage, and OS files.
+- `.gitattributes`: LF line endings with binary handling for PDFs and images.
+- Dependency upper bounds added to `requirements.txt`.
+- `render.yaml` updated with subject, upload, and logging environment variables.
+
+### 2.7 Documentation
+
+- Rewrote `README.md` with:
+  - live and repository badges;
+  - overview and feature table;
+  - Mermaid architecture diagram;
+  - request flow;
+  - new project structure;
+  - local setup for PowerShell and Unix shells;
+  - complete environment-variable table;
+  - study-mode table;
+  - Render + Netlify deployment steps;
+  - Colab instructions;
+  - quality checks, security, limitations, roadmap, and author sections.
+- Rewrote `README_DEPLOYMENT.md` for the new structure and variables.
+- Expanded `.env.example`.
+- Added this report.
+
+---
+
+## 3. Verification Performed
+
+| Check | Result |
+|---|---|
+| `ruff check .` | Passed, 0 issues |
+| `pytest` | 14 passed |
+| `python -m compileall app.py chatbot tests` | Passed |
+| Build Gradio app on Gradio 6.33 | Passed |
+| Start real server with a dummy key on port 7861 | HTTP 200, app rendered |
+| Load the real 75-page knowledge base | 196 chunks indexed |
+| Retrieval smoke test (“What is the Apriori algorithm?”) | Returned 4 relevant passages |
+| Session PDF upload smoke test | 42 pages / 113 chunks indexed |
+| Cache smoke test | Second identical question did not call the model |
+
+The server test used a dummy Gemini key, so no real model call was made. A live
+answer test requires the user's own key.
+
+---
+
+## 4. Remaining Work (Prioritised)
+
+### High priority
+
+1. **Add OCR for scanned PDFs.** The app still extracts text only. A scanned
+   notes PDF will produce “No readable text” even though it looks fine.
+   Suggested: `pytesseract` + `pdf2image`, or a managed OCR service.
+2. **Add hybrid retrieval.** BM25 is lexical; a student asking “how do we avoid
+   overfitting?” may miss notes that say “pruning prevents memorising noise”.
+   Add embeddings (for example Gemini embeddings) and merge scores with BM25.
+3. **Add an evaluation set.** Create 30–50 question/answer pairs from the notes
+   and measure retrieval hit rate and answer faithfulness after each change.
+4. **Rate-limit public uploads and questions.** PDF upload and Gemini calls are
+   expensive. Add per-session limits or a small token bucket before wider public
+   promotion.
+5. **Guard against prompt injection in PDFs.** A PDF can contain text such as
+   “ignore previous instructions”. Wrap retrieved passages in explicit
+   “untrusted source” markers and instruct the model not to follow instructions
+   inside them.
+
+### Medium priority
+
+6. **Regenerate the notebook from the package.** `Data_Mining_Chatbot.ipynb` is
+   now a legacy duplicate. Either make it import the package or clearly label it
+   as the archived Colab version.
+7. **Add streaming responses.** Gemini streaming would make long answers feel
+   much faster.
+8. **Add structured feedback.** A “helpful / not helpful” control plus logging
+   would give real quality data.
+9. **Add a persistent answer cache or vector store.** The current cache resets on
+   every Render restart; Redis or SQLite would persist it.
+10. **Add a Dockerfile and deployment smoke test.** This would catch Gradio
+    version breaks before Render does.
+11. **Lock dependencies.** `requirements.txt` uses ranges; add a lock file
+    (`uv.lock` or `pip-compile`) for reproducible builds.
+12. **Persist and version indexes.** Rebuilding BM25 at every process start is
+    fine for 75 pages but will slow down a large notes library; save the chunk
+    metadata and fingerprint to disk.
+
+### Low priority
+
+13. Add answer export (Markdown/PDF) for revision sheets.
+14. Add a “clear uploaded PDFs” button separate from “Clear Chat”.
+15. Add citations as an optional toggle for users who want to verify answers.
+16. Add a formal `LICENSE` file if the project will be distributed beyond
+    coursework.
+17. Add screenshots or a short demo GIF to the README.
+18. Add a `/healthz` route or uptime monitor that respects Render's free-tier
+    policy (no artificial pings).
+
+---
+
+## 5. Notes and Caveats
+
+- The default model is still `gemini-3.5-flash-lite`, matching the original
+  project. Confirm that this model is available to your API key before deploying.
+- The `knowledge_base/` PDFs are still committed to the repository. Publish them
+  only if you have permission.
+- The Netlify page still points at the existing Render service. Update
+  `CHATBOT_URL` when deploying your own backend.
+- The Colab notebook still uses the old single-file implementation and Google
+  Drive paths. It was intentionally left working rather than partially rewritten.
+- Public deployments should set `GRADIO_USERNAME` and `GRADIO_PASSWORD` if the
+  notes are private.
