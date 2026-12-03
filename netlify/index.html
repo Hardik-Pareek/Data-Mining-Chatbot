@@ -250,6 +250,9 @@
     <script>
         // Change this to your Render service URL when deploying your own copy.
         const CHATBOT_URL = "https://data-mining-chatbot-2puz.onrender.com";
+        // A fresh query string makes the iframe reload its Gradio config after
+        // a backend deploy instead of reusing a stale cached frontend.
+        const IFRAME_URL = CHATBOT_URL + "?v=" + Date.now();
 
         const facts = [
             {
@@ -307,7 +310,7 @@
         const openChatbot = document.getElementById("open-chatbot");
         const waitingMessage = document.getElementById("waiting-message");
 
-        chatbot.src = CHATBOT_URL;
+        chatbot.src = IFRAME_URL;
         openChatbot.href = CHATBOT_URL;
 
         const slowWakeTimer = setTimeout(() => {

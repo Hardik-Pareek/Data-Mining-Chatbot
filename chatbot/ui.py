@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import gradio as gr
@@ -282,17 +282,22 @@ def respond(
     image_path: str | None,
     pdf_ids: Sequence[str] | None,
     session_id: str | None = None,
-) -> tuple[list[dict[str, str]], str, None, list[str]]:
-    """Append the user message and the assistant answer to the chat history."""
+) -> Iterator[tuple[list[dict[str, str]], str, str | None, list[str]]]:
+    """Show the question immediately, then replace the placeholder with the answer.
 
-    updated_history: list[dict[str, str]] = list(history or [])  # type: ignore[arg-type]
+    Gradio renders each ``yield`` as it happens, so the user sees their message
+    and a thinking bubble instead of a blank chat during a slow free-tier call.
+    """
+
+    history_before = list(history or [])  # type: ignore[arg-type]
     message = (message or "").strip()
 
     if not message and image_path is None:
-        updated_history.append(
+        history_before.append(
             {"role": "assistant", "content": "Please type a question or upload an image."}
         )
-        return updated_history, "", None, list(pdf_ids or [])
+        yield history_before, "", None, list(pdf_ids or [])
+        return
 
     user_display = message
     if image_path is not None:
@@ -300,10 +305,19 @@ def respond(
             user_display = "Please answer the question in this image."
         user_display += "\n\n📷 Image attached"
 
+    # Keep the current question out of the history passed to the model, exactly
+    # as before, but show it in the chat before generation starts.
+    visible_history = [
+        *history_before,
+        {"role": "user", "content": user_display},
+        {"role": "assistant", "content": "⏳ Thinking…"},
+    ]
+    yield visible_history, "", image_path, list(pdf_ids or [])
+
     try:
         answer = assistant.ask(
             question=message,
-            history=updated_history,
+            history=history_before,
             mode=mode,
             image_path=image_path,
             pdf_ids=pdf_ids,
@@ -316,9 +330,8 @@ def respond(
             "the error log if the issue continues."
         )
 
-    updated_history.append({"role": "user", "content": user_display})
-    updated_history.append({"role": "assistant", "content": str(answer)})
-    return updated_history, "", None, list(pdf_ids or [])
+    visible_history[-1] = {"role": "assistant", "content": str(answer)}
+    yield visible_history, "", None, list(pdf_ids or [])
 
 
 def add_pdf(
