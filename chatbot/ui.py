@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html
 import logging
-import uuid
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -432,9 +431,6 @@ def build_app(assistant: StudyAssistant):
             info="Web Answer uses Google Search; other modes answer from your notes.",
         )
 
-        # A per-browser session id lets the budget guard separate visitors.
-        session_state = gr.State("")
-
         chatbot = gr.Chatbot(
             height=460,
             label="Chatbot",
@@ -525,28 +521,27 @@ def build_app(assistant: StudyAssistant):
         """
         )
 
-        # Give every browser session an opaque token for the usage guard.
-        demo.load(fn=lambda: uuid.uuid4().hex, outputs=[session_state])
+        def handle_message(
+            msg: str,
+            hist: Sequence[object] | None,
+            selected_mode: str,
+            image: str | None,
+            ids: Sequence[str] | None,
+            request: gr.Request,
+        ) -> Iterator[tuple[list[dict[str, str]], str, str | None, list[str]]]:
+            # Gradio supplies a stable session hash per browser page, so the
+            # usage guard can separate visitors without an extra UI component.
+            session_id = getattr(request, "session_hash", None)
+            yield from respond(assistant, msg, hist, selected_mode, image, ids, session_id)
 
-        shared_inputs = [
-            message,
-            chatbot,
-            mode,
-            image_input,
-            pdf_state,
-            session_state,
-        ]
+        shared_inputs = [message, chatbot, mode, image_input, pdf_state]
         submit_btn.click(
-            fn=lambda msg, hist, selected_mode, image, ids, session_id: respond(
-                assistant, msg, hist, selected_mode, image, ids, session_id
-            ),
+            fn=handle_message,
             inputs=shared_inputs,
             outputs=[chatbot, message, image_input, pdf_state],
         )
         message.submit(
-            fn=lambda msg, hist, selected_mode, image, ids, session_id: respond(
-                assistant, msg, hist, selected_mode, image, ids, session_id
-            ),
+            fn=handle_message,
             inputs=shared_inputs,
             outputs=[chatbot, message, image_input, pdf_state],
         )
