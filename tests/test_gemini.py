@@ -1,4 +1,5 @@
 import threading
+import time
 
 import pytest
 from google.genai import errors
@@ -31,9 +32,7 @@ def test_error_code_accepts_ints_and_numeric_strings():
 
 
 def test_quota_errors_are_classified():
-    kind, code = _classify_web_failure(
-        FakeApiError("429 RESOURCE_EXHAUSTED: quota exceeded", 429)
-    )
+    kind, code = _classify_web_failure(FakeApiError("429 RESOURCE_EXHAUSTED: quota exceeded", 429))
     assert (kind, code) == (WEB_FAILURE_QUOTA, 429)
 
 
@@ -68,9 +67,12 @@ def _plain_pool(call, *, keys: int = 2) -> GeminiClientPool:
 
     pool = GeminiClientPool.__new__(GeminiClientPool)
     pool.model = "test-model"
-    pool.max_output_tokens = 8192
+    pool.max_output_tokens = 2048
     pool.thinking_level = None
-    pool.key_cooldown_seconds = 90
+    pool.key_cooldown_seconds = 60
+    pool.daily_cooldown_seconds = 3600
+    pool.max_keys_per_request = 2
+    pool.request_deadline_ms = 45000
     pool._lock = threading.Lock()
     pool._current_index = 0
     pool._key_blocked_until = {}
@@ -78,6 +80,8 @@ def _plain_pool(call, *, keys: int = 2) -> GeminiClientPool:
     pool._web_blocked_until = 0.0
     pool._web_failure = None
     pool._web_error_code = None
+    pool._circuit_blocked_until = 0.0
+    pool._circuit_reason = None
     pool._call = call
     return pool
 
@@ -90,6 +94,85 @@ def test_first_request_quota_sweep_raises_quota_error():
 
     with pytest.raises(AllKeysCoolingDownError):
         pool._generate_plain(["hello"], "system")
+
+
+def test_quota_sweep_is_capped_at_two_keys():
+    calls: list[object] = []
+
+    def quota(client, *_args, **_kwargs):
+        calls.append(client)
+        raise _api_error(429, "RESOURCE_EXHAUSTED")
+
+    pool = _plain_pool(quota, keys=5)
+
+    with pytest.raises(AllKeysCoolingDownError):
+        pool._generate_plain(["hello"], "system")
+
+    assert len(calls) == 2
+
+
+def test_circuit_breaker_blocks_the_next_request():
+    calls: list[object] = []
+
+    def quota(client, *_args, **_kwargs):
+        calls.append(client)
+        raise _api_error(429, "RESOURCE_EXHAUSTED")
+
+    pool = _plain_pool(quota)
+
+    with pytest.raises(AllKeysCoolingDownError):
+        pool.generate(["hello"], "system")
+    assert len(calls) == 2
+
+    with pytest.raises(AllKeysCoolingDownError):
+        pool.generate(["hello"], "system")
+    assert len(calls) == 2
+    assert pool.circuit_status()["open"] is True
+
+
+def test_daily_quota_parks_the_pool_for_an_hour():
+    class DailyQuotaError(errors.APIError):
+        def __init__(self) -> None:
+            super().__init__(
+                429,
+                {
+                    "error": {
+                        "code": 429,
+                        "status": "RESOURCE_EXHAUSTED",
+                        "message": "Quota exceeded per day",
+                    }
+                },
+            )
+            self.message = "Quota exceeded per day"
+
+    def quota(*_args, **_kwargs):
+        raise DailyQuotaError()
+
+    pool = _plain_pool(quota)
+
+    with pytest.raises(AllKeysCoolingDownError):
+        pool._generate_plain(["hello"], "system")
+
+    status = pool.circuit_status()
+    assert status["open"] is True
+    assert status["retry_in_seconds"] > 1000
+
+
+def test_request_deadline_stops_extra_attempts():
+    calls: list[object] = []
+
+    def slow(client, *_args, **_kwargs):
+        calls.append(client)
+        time.sleep(0.05)
+        raise _api_error(500, "INTERNAL")
+
+    pool = _plain_pool(slow, keys=3)
+    pool.request_deadline_ms = 10
+
+    with pytest.raises(GenerationError):
+        pool.generate(["hello"], "system")
+
+    assert len(calls) == 1
 
 
 def test_plain_request_error_keeps_the_http_detail():

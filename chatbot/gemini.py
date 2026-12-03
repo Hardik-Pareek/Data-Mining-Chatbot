@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Sequence
@@ -29,12 +30,38 @@ WEB_FAILURE_UNAVAILABLE = "unavailable"
 WEB_FAILURE_MESSAGES = {
     WEB_FAILURE_QUOTA: "the Gemini web-search quota for this API key is used up",
     WEB_FAILURE_BILLING: (
-        "web search was rejected for this API key "
-        "(billing, permissions, or key restrictions)"
+        "web search was rejected for this API key (billing, permissions, or key restrictions)"
     ),
     WEB_FAILURE_UNSUPPORTED: "this model or API key cannot use Google Search",
     WEB_FAILURE_UNAVAILABLE: "the search request failed temporarily",
 }
+
+# Gemini distinguishes per-minute rate limits from per-day quotas only in the
+# error text, so use the message to decide how long a key should stay parked.
+_DAILY_QUOTA_MARKERS = (
+    "per day",
+    "per-day",
+    "perday",
+    "daily",
+    "rpd",
+    "requests per day",
+)
+_RETRY_DELAY_PATTERN = re.compile(r'"?retrydelay"?\s*[:=]\s*"?(\d+(?:\.\d+)?)s', re.IGNORECASE)
+
+
+def _looks_like_daily_quota(exc: Exception) -> bool:
+    detail = _safe_detail(exc).lower()
+    return any(marker in detail for marker in _DAILY_QUOTA_MARKERS)
+
+
+def _retry_delay_seconds(exc: Exception) -> int:
+    match = _RETRY_DELAY_PATTERN.search(str(exc))
+    if not match:
+        return 0
+    try:
+        return max(1, int(float(match.group(1))))
+    except ValueError:
+        return 0
 
 
 class AllKeysCoolingDownError(RuntimeError):
@@ -192,6 +219,9 @@ class GeminiClientPool:
         thinking_level: str | None = config.THINKING_LEVEL,
         request_timeout_ms: int = config.REQUEST_TIMEOUT_MS,
         key_cooldown_seconds: int = config.KEY_COOLDOWN_SECONDS,
+        max_keys_per_request: int = config.MAX_KEYS_PER_REQUEST,
+        request_deadline_ms: int = config.REQUEST_DEADLINE_MS,
+        daily_cooldown_seconds: int = config.DAILY_COOLDOWN_SECONDS,
     ):
         if not api_keys:
             raise ValueError("At least one Gemini API key is required.")
@@ -200,6 +230,9 @@ class GeminiClientPool:
         self.max_output_tokens = max_output_tokens
         self.thinking_level = thinking_level
         self.key_cooldown_seconds = key_cooldown_seconds
+        self.max_keys_per_request = max(1, max_keys_per_request)
+        self.request_deadline_ms = max(1, request_deadline_ms)
+        self.daily_cooldown_seconds = max(60, daily_cooldown_seconds)
         self._clients = [
             (
                 name,
@@ -216,6 +249,9 @@ class GeminiClientPool:
         self._web_blocked_until = 0.0
         self._web_failure: str | None = None
         self._web_error_code: int | None = None
+        # When every key is out of quota, stop hammering the API for a while.
+        self._circuit_blocked_until = 0.0
+        self._circuit_reason: str | None = None
 
     @property
     def key_count(self) -> int:
@@ -235,6 +271,31 @@ class GeminiClientPool:
                 "code": self._web_error_code,
                 "retry_in_seconds": paused_for,
             }
+
+    def circuit_status(self) -> dict[str, object]:
+        """Describe the pool-wide quota pause, if one is active."""
+
+        with self._lock:
+            retry_in = max(0, int(self._circuit_blocked_until - time.time()))
+            return {
+                "open": retry_in > 0,
+                "reason": self._circuit_reason,
+                "retry_in_seconds": retry_in,
+            }
+
+    def _open_circuit(self, seconds: int) -> None:
+        with self._lock:
+            self._circuit_blocked_until = max(self._circuit_blocked_until, time.time() + seconds)
+            self._circuit_reason = (
+                "Every available Gemini key hit its quota; AI answers are "
+                f"paused for about {max(1, seconds // 60)} minute(s)."
+            )
+        logger.warning("Gemini circuit opened for %ss.", seconds)
+
+    def _close_circuit(self) -> None:
+        with self._lock:
+            self._circuit_blocked_until = 0.0
+            self._circuit_reason = None
 
     def _pause_web(self, kind: str, code: int | None) -> str:
         with self._lock:
@@ -259,9 +320,7 @@ class GeminiClientPool:
             system_instruction=system_prompt,
             max_output_tokens=self.max_output_tokens,
             thinking_config=thinking_config,
-            tools=(
-                [types.Tool(google_search=types.GoogleSearch())] if use_web else None
-            ),
+            tools=([types.Tool(google_search=types.GoogleSearch())] if use_web else None),
         )
         return client.models.generate_content(
             model=self.model,
@@ -271,9 +330,7 @@ class GeminiClientPool:
 
     def _log_request(self, **details: object) -> None:
         safe_details = {
-            key: value
-            for key, value in details.items()
-            if key not in {"api_key", "client"}
+            key: value for key, value in details.items() if key not in {"api_key", "client"}
         }
         logger.info("Gemini request: %s", safe_details)
 
@@ -283,19 +340,27 @@ class GeminiClientPool:
         system_prompt: str,
         *,
         use_web: bool = False,
-        force: bool = False,
     ) -> GeneratedAnswer:
-        """Generate an answer, rotating keys and degrading web search gracefully.
+        """Generate an answer, rotating a bounded number of keys.
 
-        ``force`` clears the web and key cooldowns first. The troubleshooting
-        check uses it so a stale cooldown cannot hide the real error.
+        A request may try at most ``MAX_KEYS_PER_REQUEST`` keys and must finish
+        within ``REQUEST_DEADLINE_MS``. When every attempted key is out of
+        quota the circuit breaker parks the whole pool, so a public chat cannot
+        keep hammering the API during a quota outage.
         """
 
-        if force:
-            self._clear_cooldowns()
+        deadline = time.monotonic() + self.request_deadline_ms / 1000
+
+        with self._lock:
+            circuit_remaining = max(0, int(self._circuit_blocked_until - time.time()))
+            circuit_reason = self._circuit_reason
+        if circuit_remaining > 0:
+            raise AllKeysCoolingDownError(circuit_reason or "All API keys are cooling down.")
 
         if not use_web:
-            return GeneratedAnswer(text=self._generate_plain(contents, system_prompt))
+            return GeneratedAnswer(
+                text=self._generate_plain(contents, system_prompt, deadline=deadline)
+            )
 
         with self._lock:
             is_paused = time.time() < self._web_blocked_until
@@ -305,7 +370,7 @@ class GeminiClientPool:
         if is_paused:
             logger.info("Web search is paused; answering from notes only.")
             return GeneratedAnswer(
-                text=self._generate_plain(contents, system_prompt),
+                text=self._generate_plain(contents, system_prompt, deadline=deadline),
                 web_requested=True,
                 web_failure=paused_reason,
                 web_error_code=paused_code,
@@ -314,7 +379,10 @@ class GeminiClientPool:
         last_kind = WEB_FAILURE_UNAVAILABLE
         last_code: int | None = None
 
-        for key_name, client, index in self._available_keys():
+        for key_name, client, index in self._available_keys(limit=self.max_keys_per_request):
+            if time.monotonic() >= deadline:
+                last_kind, last_code = WEB_FAILURE_UNAVAILABLE, None
+                break
             started_at = time.time()
             try:
                 response = self._call(
@@ -325,7 +393,8 @@ class GeminiClientPool:
                 )
                 answer = self._finish_response(response, key_name, started_at)
                 with self._lock:
-                    self._current_index = index
+                    self._current_index = (index + 1) % len(self._clients)
+                self._close_circuit()
                 return GeneratedAnswer(
                     text=answer,
                     web_requested=True,
@@ -355,14 +424,9 @@ class GeminiClientPool:
 
         reason = self._pause_web(last_kind, last_code)
         logger.warning("Web search unavailable; answering from notes: %s", reason)
-        try:
-            fallback_text = self._generate_plain(contents, system_prompt)
-        except AllKeysCoolingDownError:
-            if not force:
-                raise
-            # The troubleshooting check still needs the web error, even when
-            # the notes-only fallback cannot run because every key is cooling.
-            fallback_text = ""
+        if time.monotonic() >= deadline:
+            raise GenerationError("Request deadline exceeded during the web search.")
+        fallback_text = self._generate_plain(contents, system_prompt, deadline=deadline)
         return GeneratedAnswer(
             text=fallback_text,
             web_requested=True,
@@ -381,19 +445,21 @@ class GeminiClientPool:
         """Send one tiny ungrounded request and return sanitized details.
 
         This is intentionally separate from ``_generate_plain``: it never
-        rotates keys, never changes the cooldown state permanently, and reports
-        the exact HTTP status, finish reason, and token usage so the
-        troubleshooting UI can explain what is actually failing.
+        rotates keys, never clears a cooldown, and reports the exact HTTP
+        status, finish reason, and token usage so the troubleshooting UI can
+        explain what is actually failing.
         """
 
-        self._clear_cooldowns()
-        available = self._available_keys()
+        available = self._available_keys(limit=1)
         if not available:
             return GenerationDiagnostic(
                 ok=False,
                 model=self.model,
                 elapsed_seconds=0.0,
-                error_message="No API key is configured.",
+                error_message=(
+                    "No API key is available right now; all keys are cooling "
+                    "down after quota errors."
+                ),
             )
 
         key_name, client, _index = available[0]
@@ -438,7 +504,7 @@ class GeminiClientPool:
     # ------------------------------------------------------------------
     # Key handling
     # ------------------------------------------------------------------
-    def _available_keys(self) -> list[tuple[str, genai.Client, int]]:
+    def _available_keys(self, limit: int | None = None) -> list[tuple[str, genai.Client, int]]:
         """Return keys that are not cooling down, starting at the current one."""
 
         now = time.time()
@@ -449,24 +515,27 @@ class GeminiClientPool:
                 key_name, client = self._clients[index]
                 if now >= self._key_blocked_until.get(key_name, 0):
                     available.append((key_name, client, index))
+        if limit is not None:
+            return available[:limit]
         return available
 
     def _block_key(self, key_name: str, started_at: float, exc: Exception) -> None:
+        seconds = self.key_cooldown_seconds
+        if _looks_like_daily_quota(exc):
+            seconds = self.daily_cooldown_seconds
+        else:
+            seconds = max(seconds, _retry_delay_seconds(exc))
         with self._lock:
-            self._key_blocked_until[key_name] = (
-                time.time() + self.key_cooldown_seconds
-            )
+            self._key_blocked_until[key_name] = time.time() + seconds
         self._log_request(
             key_name=key_name,
             status="Failed",
             elapsed=round(time.time() - started_at, 2),
             error=f"API error {_error_code(exc)}: {exc}",
         )
-        logger.warning("Key %s paused after quota error.", key_name)
+        logger.warning("Key %s paused for %ss after quota error.", key_name, seconds)
 
-    def _finish_response(
-        self, response: object, key_name: str, started_at: float
-    ) -> str:
+    def _finish_response(self, response: object, key_name: str, started_at: float) -> str:
         answer = _response_text(response)
         finish_reason = _finish_reason(response)
         block_reason = _block_reason(response)
@@ -498,32 +567,37 @@ class GeminiClientPool:
         )
         return answer
 
-    def _clear_cooldowns(self) -> None:
-        """Forget all key and web pauses (used by force checks)."""
-
-        with self._lock:
-            self._web_blocked_until = 0.0
-            self._web_failure = None
-            self._web_error_code = None
-            self._key_blocked_until.clear()
-
-    def _generate_plain(self, contents: list[object], system_prompt: str) -> str:
-        """Answer without the search tool, rotating keys on quota errors."""
+    def _generate_plain(
+        self,
+        contents: list[object],
+        system_prompt: str,
+        *,
+        deadline: float | None = None,
+    ) -> str:
+        """Answer without the search tool, rotating a bounded number of keys."""
 
         last_error: Exception | None = None
         last_code: int | None = None
         keys_tried = 0
         quota_failures = 0
         other_failure = False
+        deadline_hit = False
 
-        for key_name, client, index in self._available_keys():
+        for key_name, client, index in self._available_keys(limit=self.max_keys_per_request):
+            if deadline is not None and time.monotonic() >= deadline:
+                last_error = TimeoutError("request deadline exceeded")
+                other_failure = True
+                deadline_hit = True
+                break
+
             keys_tried += 1
             started_at = time.time()
             try:
                 response = self._call(client, contents, system_prompt, False)
                 answer = self._finish_response(response, key_name, started_at)
                 with self._lock:
-                    self._current_index = index
+                    self._current_index = (index + 1) % len(self._clients)
+                self._close_circuit()
                 return answer
             except errors.APIError as exc:
                 last_error = exc
@@ -565,11 +639,15 @@ class GeminiClientPool:
                 )
 
         if keys_tried == 0:
-            raise AllKeysCoolingDownError(
-                "All API keys are cooling down after quota errors."
-            )
+            if deadline_hit:
+                raise GenerationError("Request deadline exceeded.")
+            raise AllKeysCoolingDownError("All API keys are cooling down after quota errors.")
 
         if quota_failures == keys_tried and not other_failure:
+            seconds = self.key_cooldown_seconds
+            if isinstance(last_error, errors.APIError) and _looks_like_daily_quota(last_error):
+                seconds = self.daily_cooldown_seconds
+            self._open_circuit(seconds)
             raise AllKeysCoolingDownError(
                 "Every available API key hit the Gemini quota or rate limit."
             )

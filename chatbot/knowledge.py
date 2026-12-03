@@ -11,6 +11,7 @@ import hashlib
 import heapq
 import logging
 import re
+import shutil
 import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -34,12 +35,60 @@ _CONTROL_PATTERN = re.compile(
 
 STOP_WORDS = frozenset(
     {
-        "the", "and", "for", "that", "this", "with", "from", "what", "when",
-        "where", "which", "have", "has", "are", "was", "were", "you", "your",
-        "how", "why", "does", "did", "can", "could", "would", "should", "about",
-        "explain", "define", "give", "tell", "show", "please", "into", "then",
-        "than", "also", "some", "more", "most", "to", "of", "in", "on", "at",
-        "by", "is", "as", "or", "be", "it", "its", "an", "a",
+        "the",
+        "and",
+        "for",
+        "that",
+        "this",
+        "with",
+        "from",
+        "what",
+        "when",
+        "where",
+        "which",
+        "have",
+        "has",
+        "are",
+        "was",
+        "were",
+        "you",
+        "your",
+        "how",
+        "why",
+        "does",
+        "did",
+        "can",
+        "could",
+        "would",
+        "should",
+        "about",
+        "explain",
+        "define",
+        "give",
+        "tell",
+        "show",
+        "please",
+        "into",
+        "then",
+        "than",
+        "also",
+        "some",
+        "more",
+        "most",
+        "to",
+        "of",
+        "in",
+        "on",
+        "at",
+        "by",
+        "is",
+        "as",
+        "or",
+        "be",
+        "it",
+        "its",
+        "an",
+        "a",
     }
 )
 
@@ -153,9 +202,7 @@ def _read_pages(
             continue
         page_text = _clean_page_text(page_text)
         if page_text:
-            documents.append(
-                Document(source=pdf_path.name, page=page_number, text=page_text)
-            )
+            documents.append(Document(source=pdf_path.name, page=page_number, text=page_text))
 
     return documents, page_total
 
@@ -174,9 +221,7 @@ def load_documents(pdf_dir: Path) -> list[Document]:
         return documents
 
     pdf_files = sorted(
-        path
-        for path in pdf_dir.iterdir()
-        if path.is_file() and path.suffix.lower() == ".pdf"
+        path for path in pdf_dir.iterdir() if path.is_file() and path.suffix.lower() == ".pdf"
     )
 
     for pdf_path in pdf_files:
@@ -208,9 +253,7 @@ def split_into_chunks(
         for start in range(0, len(words), step):
             text = " ".join(words[start : start + chunk_size]).strip()
             if text:
-                chunks.append(
-                    Chunk(source=document.source, page=document.page, text=text)
-                )
+                chunks.append(Chunk(source=document.source, page=document.page, text=text))
             if start + chunk_size >= len(words):
                 break
 
@@ -225,9 +268,7 @@ class KnowledgeIndex:
     def __init__(self, chunks: Sequence[Chunk]):
         self.chunks = tuple(chunks)
         self._tokenized_chunks = [tokenize(chunk.text) for chunk in self.chunks]
-        self._bm25 = (
-            BM25Okapi(self._tokenized_chunks) if self._tokenized_chunks else None
-        )
+        self._bm25 = BM25Okapi(self._tokenized_chunks) if self._tokenized_chunks else None
         self._fingerprint: str | None = None
 
     @classmethod
@@ -368,26 +409,28 @@ def ingest_uploaded_pdf(source_path: str | Path) -> UploadedPdf:
     if size_bytes == 0:
         raise PdfIngestError("The uploaded PDF is empty.")
     if size_bytes > config.MAX_PDF_UPLOAD_MB * 1024 * 1024:
-        raise PdfIngestError(
-            f"PDF is too large. The limit is {config.MAX_PDF_UPLOAD_MB:g} MB."
-        )
+        raise PdfIngestError(f"PDF is too large. The limit is {config.MAX_PDF_UPLOAD_MB:g} MB.")
 
     with source.open("rb") as handle:
         if not handle.read(len(_PDF_MAGIC)).startswith(b"%PDF"):
             raise PdfIngestError("The uploaded file is not a valid PDF.")
 
-    raw = source.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
+    # Hash in blocks instead of loading the whole upload into memory; the free
+    # Render instance only has 512 MB for Python, Gradio, and the index.
+    digest = hashlib.sha256()
+    with source.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    digest_hex = digest.hexdigest()
+
     upload_dir = Path(tempfile.gettempdir()) / "data-mining-chatbot" / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
-    stored_path = upload_dir / f"{digest[:16]}-{_safe_file_name(source.name)}"
+    stored_path = upload_dir / (f"{digest_hex[:16]}-{_safe_file_name(source.name)}")
 
     if not stored_path.exists():
-        stored_path.write_bytes(raw)
+        shutil.copyfile(source, stored_path)
 
-    documents, total_pages = _read_pages(
-        stored_path, max_pages=config.MAX_PDF_PAGES
-    )
+    documents, total_pages = _read_pages(stored_path, max_pages=config.MAX_PDF_PAGES)
     if not documents:
         raise PdfIngestError(
             "No readable text was found. Scanned PDFs need OCR, which is not enabled."
@@ -397,7 +440,7 @@ def ingest_uploaded_pdf(source_path: str | Path) -> UploadedPdf:
     return UploadedPdf(
         path=stored_path,
         original_name=source.name,
-        digest=digest,
+        digest=digest_hex,
         page_count=total_pages,
         chunk_count=len(index.chunks),
         index=index,

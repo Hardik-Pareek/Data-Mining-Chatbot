@@ -46,10 +46,18 @@ landing page that embeds the backend in an iframe.
    |---|---|---|
    | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Must be available to your key/project. |
    | `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
-   | `MAX_OUTPUT_TOKENS` | `8192` | Includes thinking tokens, so keep it generously sized. |
+   | `MAX_OUTPUT_TOKENS` | `2048` | Includes thinking tokens; keep it modest on a free key. |
+   | `MAX_CONTEXT_CHARS` | `6000` | Retrieved text sent per request. |
+   | `MAX_KEYS_PER_REQUEST` | `2` | Stop rotating keys after two attempts per pass. |
+   | `REQUEST_DEADLINE_MS` | `45000` | Total deadline for one message. |
+   | `GLOBAL_REQUESTS_PER_DAY` | `150` | Shared AI-answer budget for all visitors. |
+   | `SESSION_REQUESTS_PER_HOUR` | `10` | Per-browser AI-answer budget. |
+   | `ENABLE_DIAGNOSTICS` | `false` | Keep troubleshooting buttons hidden on the public app. |
    | `ASSISTANT_SUBJECT` | `Data Mining` | Reuse the app for another course. |
    | `ASSISTANT_AUDIENCE` | `an MBA student` | Audience in the system prompt. |
    | `ALLOW_PDF_UPLOAD` | `true` | Set `false` to hide the PDF upload control. |
+   | `MAX_PDF_UPLOAD_MB` | `8` | Upload limit chosen for the 512 MB free instance. |
+   | `MAX_PDF_PAGES` | `150` | Pages parsed per upload. |
    | `GRADIO_USERNAME` / `GRADIO_PASSWORD` | — | Set both to password-protect the app. |
    | `LOG_LEVEL` | `INFO` | Use `DEBUG` while troubleshooting. |
 
@@ -88,6 +96,12 @@ A cold Render instance can take about a minute to wake up.
 - Render's free filesystem is ephemeral. Keep startup PDFs in the Git repository
   (only if permitted) or use persistent storage. Visitor uploads are temporary.
 - Do not use an uptime-ping workaround to bypass the free-tier sleep policy.
+- The free instance has 512 MB RAM and 0.1 CPU. Uploads are capped at 8 MB /
+  150 pages, only two uploaded indexes are retained, and the queue runs one
+  generation at a time so a large PDF cannot exhaust the container.
+- AI answers use a per-session and shared daily budget so a public URL cannot
+  drain the Gemini key. Restarting the service resets those counters; this is a
+  usage guard, not a billing control.
 - Netlify is only the static landing page; Python, Gemini calls, PDF retrieval,
   and image processing run on Render.
 

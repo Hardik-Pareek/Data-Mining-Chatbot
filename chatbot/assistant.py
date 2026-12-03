@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import threading
+import time
 import urllib.request
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -29,18 +30,17 @@ from .knowledge import (
     ingest_uploaded_pdf,
     sanitize_text,
 )
+from .limits import UsageDecision, UsageGuard
 
 logger = logging.getLogger(__name__)
 
 GREETING_REPLY = (
-    "Hello! 👋 Welcome to your {subject} study assistant. "
-    "What would you like to learn today?"
+    "Hello! 👋 Welcome to your {subject} study assistant. What would you like to learn today?"
 )
 THANKS_REPLY = "You're welcome! Ask me another question."
 NO_QUESTION_REPLY = "Please type a question or upload an image."
 QUOTA_REPLY = (
-    "All API keys are over their quota right now. "
-    "Please wait a minute or two and try again."
+    "All API keys are over their quota right now. Please wait a minute or two and try again."
 )
 GENERIC_ERROR_REPLY = (
     "Sorry, I couldn't generate a response right now. Please try again. "
@@ -68,9 +68,26 @@ GREETINGS = frozenset(
 )
 THANKS = frozenset({"thanks", "thank you", "thankyou"})
 
-MAX_UPLOADED_INDEXES = 8
-MAX_COMBINED_INDEXES = 8
+# The Render free instance has 512 MB of RAM. Keep only a couple of visitor
+# indexes so a busy session cannot grow the process without bound.
+MAX_UPLOADED_INDEXES = 2
+MAX_COMBINED_INDEXES = 2
 MAX_FALLBACK_CHARS = 1600
+
+# Gemini's location diagnostic calls an external service; cache the answer for
+# an hour so the troubleshooting button is cheap and does not leak a request
+# on every click.
+_EGRESS_CACHE_SECONDS = 3600
+_egress_cache: tuple[float, str] | None = None
+
+
+def _remove_quietly(path: Path) -> None:
+    """Delete a temporary upload without failing the request."""
+
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.debug("Could not remove temporary upload %s", path, exc_info=True)
 
 
 class StudyAssistant:
@@ -83,16 +100,23 @@ class StudyAssistant:
         *,
         system_prompt: str | None = None,
         cache_size: int = config.CACHE_SIZE,
+        usage_guard: UsageGuard | None = None,
     ):
         self.index = index
         self.client_pool = client_pool
         self.system_prompt = system_prompt or config.build_system_prompt()
         self._cache: AnswerCache[str] = AnswerCache(cache_size)
         self._uploaded_indexes: OrderedDict[str, KnowledgeIndex] = OrderedDict()
-        self._combined_indexes: OrderedDict[tuple[str, ...], KnowledgeIndex] = (
-            OrderedDict()
-        )
+        self._uploaded_paths: dict[str, Path] = {}
+        self._combined_indexes: OrderedDict[tuple[str, ...], KnowledgeIndex] = OrderedDict()
         self._uploaded_lock = threading.Lock()
+        self.usage_guard = usage_guard or UsageGuard(
+            enabled=config.USAGE_LIMITS_ENABLED,
+            session_per_hour=config.SESSION_REQUESTS_PER_HOUR,
+            session_per_day=config.SESSION_REQUESTS_PER_DAY,
+            global_per_hour=config.GLOBAL_REQUESTS_PER_HOUR,
+            global_per_day=config.GLOBAL_REQUESTS_PER_DAY,
+        )
 
     # ------------------------------------------------------------------
     # Visitor-uploaded PDFs
@@ -101,11 +125,23 @@ class StudyAssistant:
         """Validate and index an uploaded PDF, returning metadata to store."""
 
         uploaded = ingest_uploaded_pdf(source_path)
+        evicted: list[Path] = []
         with self._uploaded_lock:
             self._uploaded_indexes[uploaded.digest] = uploaded.index
             self._uploaded_indexes.move_to_end(uploaded.digest)
+            self._uploaded_paths[uploaded.digest] = uploaded.path
             while len(self._uploaded_indexes) > MAX_UPLOADED_INDEXES:
-                self._uploaded_indexes.popitem(last=False)
+                old_digest, _ = self._uploaded_indexes.popitem(last=False)
+                old_path = self._uploaded_paths.pop(old_digest, None)
+                if old_path is not None:
+                    evicted.append(old_path)
+                # Drop combined indexes that still reference the evicted PDF,
+                # otherwise the old chunks stay alive in memory.
+                for combined_key in list(self._combined_indexes):
+                    if old_digest in combined_key:
+                        del self._combined_indexes[combined_key]
+        for path in evicted:
+            _remove_quietly(path)
         logger.info(
             "Indexed uploaded PDF %s (%s chunks, %s pages)",
             uploaded.original_name,
@@ -113,6 +149,17 @@ class StudyAssistant:
             uploaded.page_count,
         )
         return uploaded
+
+    def clear_uploaded_pdfs(self) -> None:
+        """Forget visitor uploads and delete their temporary files."""
+
+        with self._uploaded_lock:
+            paths = list(self._uploaded_paths.values())
+            self._uploaded_indexes.clear()
+            self._uploaded_paths.clear()
+            self._combined_indexes.clear()
+        for path in paths:
+            _remove_quietly(path)
 
     def _index_for(self, pdf_ids: Sequence[str] | None) -> KnowledgeIndex:
         if not pdf_ids:
@@ -232,6 +279,17 @@ Instructions:
 
         return text.count(" . ") >= 10
 
+    @staticmethod
+    def _budget_reply(decision: UsageDecision) -> str:
+        wait = ""
+        if decision.retry_after_seconds:
+            minutes = max(1, decision.retry_after_seconds // 60)
+            wait = f" Try again in about {minutes} minute(s)."
+        return (
+            "> ⏳ **AI usage limit reached** — "
+            f"{decision.reason}.{wait} The notes below still work."
+        )
+
     @classmethod
     def _notes_fallback(
         cls,
@@ -246,11 +304,7 @@ Instructions:
         text, not a generated explanation.
         """
 
-        useful = [
-            chunk
-            for chunk in chunks
-            if not cls._looks_like_table_of_contents(chunk.text)
-        ]
+        useful = [chunk for chunk in chunks if not cls._looks_like_table_of_contents(chunk.text)]
         candidates = useful or list(chunks)
 
         excerpts: list[str] = []
@@ -286,6 +340,7 @@ Instructions:
         mode: str = config.DEFAULT_MODE,
         image_path: str | Path | None = None,
         pdf_ids: Sequence[str] | None = None,
+        session_id: str | None = None,
     ) -> str:
         question = self._clean_question(question)
 
@@ -330,6 +385,18 @@ Instructions:
                     return cached
 
             context, chunks = index.retrieve(question, last_user)
+
+            # Cache hits return above and cost nothing. Everything below this
+            # point may reach Gemini, so reserve it against the budgets first.
+            decision = self.usage_guard.check(session_id or "anonymous")
+            if not decision.allowed:
+                logger.info("AI budget reached: %s", decision.reason)
+                return self._notes_fallback(
+                    chunks,
+                    decision.reason,
+                    self._budget_reply(decision),
+                )
+
             prompt = self._build_prompt(
                 question=question,
                 mode=mode,
@@ -393,7 +460,6 @@ Instructions:
                 ["Reply with the single word: ok"],
                 "You are a short connectivity test. Answer in one or two words.",
                 use_web=True,
-                force=True,
             )
         except AllKeysCoolingDownError:
             return "⚠️ No API key is available right now; all keys are cooling down."
@@ -418,10 +484,7 @@ Instructions:
     @staticmethod
     def _format_diagnostic(label: str, result: GenerationDiagnostic) -> str:
         icon = "✅" if result.ok else "❌"
-        lines = [
-            f"{icon} **{label}** — model `{result.model}`, "
-            f"{result.elapsed_seconds:.2f}s"
-        ]
+        lines = [f"{icon} **{label}** — model `{result.model}`, {result.elapsed_seconds:.2f}s"]
         if result.ok:
             snippet = " ".join(result.text.split())[:160]
             lines.append(f"Answer: `{snippet}`")
@@ -440,8 +503,7 @@ Instructions:
             lines.append(" · ".join(details) or "Unknown error")
             if result.thought_tokens or result.answer_tokens:
                 lines.append(
-                    f"Tokens: thinking={result.thought_tokens}, "
-                    f"answer={result.answer_tokens}"
+                    f"Tokens: thinking={result.thought_tokens}, answer={result.answer_tokens}"
                 )
             if result.hint:
                 lines.append(f"💡 {result.hint}")
@@ -455,6 +517,11 @@ Instructions:
         the hosting provider rather than the user. Only city/region/country and
         the network operator are shown; the IP address is never displayed.
         """
+
+        global _egress_cache
+        now = time.time()
+        if _egress_cache is not None and now - _egress_cache[0] < _EGRESS_CACHE_SECONDS:
+            return _egress_cache[1]
 
         try:
             request = urllib.request.Request(
@@ -470,14 +537,15 @@ Instructions:
         region = data.get("region") or "unknown region"
         country = data.get("country") or "unknown country"
         org = data.get("org") or "unknown network"
-        return f"{city}, {region}, {country} — {org}"
+        location = f"{city}, {region}, {country} — {org}"
+        _egress_cache = (now, location)
+        return location
 
     def diagnose_answers(self) -> str:
         """Test plain generation and the real notes prompt, with exact details."""
 
         lines = [
-            f"**Model:** `{config.MODEL}` · "
-            f"**API keys:** {self.client_pool.key_count}",
+            f"**Model:** `{config.MODEL}` · **API keys:** {self.client_pool.key_count}",
             f"**Server egress:** {self._server_egress_location()}",
         ]
 
@@ -492,8 +560,7 @@ Instructions:
         control_chars = sum(
             1
             for character in context
-            if (ord(character) < 32 and character not in "\n\t\r")
-            or ord(character) == 127
+            if (ord(character) < 32 and character not in "\n\t\r") or ord(character) == 127
         )
         prompt = self._build_prompt(
             question=question,

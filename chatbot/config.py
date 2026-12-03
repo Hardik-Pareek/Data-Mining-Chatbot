@@ -24,7 +24,9 @@ def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
     try:
         value = int(raw)
     except ValueError:
-        raise RuntimeError(f"Environment variable {name} must be an integer, got {raw!r}.") from None
+        raise RuntimeError(
+            f"Environment variable {name} must be an integer, got {raw!r}."
+        ) from None
     if minimum is not None and value < minimum:
         raise RuntimeError(f"Environment variable {name} must be at least {minimum}, got {value}.")
     return value
@@ -51,11 +53,7 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 _pdf_dir = os.getenv("PDF_DIR")
-PDF_DIR = (
-    Path(_pdf_dir).expanduser()
-    if _pdf_dir
-    else BASE_DIR / "knowledge_base"
-)
+PDF_DIR = Path(_pdf_dir).expanduser() if _pdf_dir else BASE_DIR / "knowledge_base"
 if not PDF_DIR.is_absolute():
     PDF_DIR = BASE_DIR / PDF_DIR
 PDF_DIR = PDF_DIR.resolve()
@@ -71,7 +69,9 @@ AUDIENCE = _env_str("ASSISTANT_AUDIENCE", "an MBA student")
 # Gemini settings
 # ---------------------------------------------------------------------------
 MODEL = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
-MAX_OUTPUT_TOKENS = _env_int("MAX_OUTPUT_TOKENS", 8192, minimum=1)
+# Free-tier keys are limited by tokens as well as requests. Keep the visible
+# answer budget modest so one long answer cannot consume a whole day's quota.
+MAX_OUTPUT_TOKENS = _env_int("MAX_OUTPUT_TOKENS", 2048, minimum=1)
 # Gemini 3 models spend part of the output budget on thinking. "LOW" keeps
 # answers fast and leaves room for the visible answer. Set the variable to
 # "off" for a model that does not support thinking.
@@ -85,27 +85,46 @@ else:
         "GEMINI_THINKING_LEVEL must be MINIMAL, LOW, MEDIUM, HIGH, or off, "
         f"got {_raw_thinking_level!r}."
     )
-REQUEST_TIMEOUT_MS = _env_int("REQUEST_TIMEOUT_MS", 20000, minimum=1000)
-KEY_COOLDOWN_SECONDS = _env_int("KEY_COOLDOWN_SECONDS", 90, minimum=1)
+REQUEST_TIMEOUT_MS = _env_int("REQUEST_TIMEOUT_MS", 15000, minimum=1000)
+# A short total deadline prevents one chat message from chaining many slow
+# key attempts (Render's proxy can cut a request off around 100 seconds).
+REQUEST_DEADLINE_MS = _env_int("REQUEST_DEADLINE_MS", 45000, minimum=1000)
+# Try at most this many keys in one generation pass. Web Answer may do a
+# grounded pass and then a notes pass, so the absolute worst case is 2x this.
+MAX_KEYS_PER_REQUEST = _env_int("MAX_KEYS_PER_REQUEST", 2, minimum=1)
+KEY_COOLDOWN_SECONDS = _env_int("KEY_COOLDOWN_SECONDS", 60, minimum=1)
+# Daily quota exhaustion does not clear in a minute; back off for an hour.
+DAILY_COOLDOWN_SECONDS = _env_int("DAILY_COOLDOWN_SECONDS", 3600, minimum=60)
 
 # ---------------------------------------------------------------------------
 # Retrieval and conversation settings
 # ---------------------------------------------------------------------------
-TOP_K = _env_int("TOP_K", 4, minimum=1)
+TOP_K = _env_int("TOP_K", 3, minimum=1)
 CHUNK_SIZE = _env_int("CHUNK_SIZE", 220, minimum=20)
 CHUNK_OVERLAP = _env_int("CHUNK_OVERLAP", 40, minimum=0)
-MAX_CONTEXT_CHARS = _env_int("MAX_CONTEXT_CHARS", 12000, minimum=500)
-HISTORY_TURNS = _env_int("HISTORY_TURNS", 4, minimum=0)
-HISTORY_CHARS = _env_int("HISTORY_CHARS", 600, minimum=50)
-MAX_QUESTION_CHARS = _env_int("MAX_QUESTION_CHARS", 4000, minimum=100)
-CACHE_SIZE = _env_int("CACHE_SIZE", 200, minimum=1)
+MAX_CONTEXT_CHARS = _env_int("MAX_CONTEXT_CHARS", 6000, minimum=500)
+HISTORY_TURNS = _env_int("HISTORY_TURNS", 2, minimum=0)
+HISTORY_CHARS = _env_int("HISTORY_CHARS", 300, minimum=50)
+MAX_QUESTION_CHARS = _env_int("MAX_QUESTION_CHARS", 2000, minimum=100)
+CACHE_SIZE = _env_int("CACHE_SIZE", 500, minimum=1)
+
+# ---------------------------------------------------------------------------
+# Usage budgets (the free-tier guardrails)
+# ---------------------------------------------------------------------------
+USAGE_LIMITS_ENABLED = _env_bool("USAGE_LIMITS_ENABLED", True)
+SESSION_REQUESTS_PER_HOUR = _env_int("SESSION_REQUESTS_PER_HOUR", 10, minimum=1)
+SESSION_REQUESTS_PER_DAY = _env_int("SESSION_REQUESTS_PER_DAY", 40, minimum=1)
+GLOBAL_REQUESTS_PER_HOUR = _env_int("GLOBAL_REQUESTS_PER_HOUR", 30, minimum=1)
+GLOBAL_REQUESTS_PER_DAY = _env_int("GLOBAL_REQUESTS_PER_DAY", 150, minimum=1)
 
 # ---------------------------------------------------------------------------
 # PDF upload settings
 # ---------------------------------------------------------------------------
 ALLOW_PDF_UPLOAD = _env_bool("ALLOW_PDF_UPLOAD", True)
-MAX_PDF_UPLOAD_MB = _env_float("MAX_PDF_UPLOAD_MB", 20.0, minimum=0.1)
-MAX_PDF_PAGES = _env_int("MAX_PDF_PAGES", 400, minimum=1)
+# The Render free instance has 512 MB of RAM. Keep visitor uploads small and
+# short so a few PDFs cannot exhaust the process.
+MAX_PDF_UPLOAD_MB = _env_float("MAX_PDF_UPLOAD_MB", 8.0, minimum=0.1)
+MAX_PDF_PAGES = _env_int("MAX_PDF_PAGES", 150, minimum=1)
 
 # ---------------------------------------------------------------------------
 # UI / server settings
@@ -115,6 +134,9 @@ LOG_LEVEL = _env_str("LOG_LEVEL", "INFO").upper()
 SHOW_ERRORS = _env_bool("SHOW_ERRORS", False)
 GRADIO_USERNAME = _env_str("GRADIO_USERNAME", "")
 GRADIO_PASSWORD = _env_str("GRADIO_PASSWORD", "")
+# The troubleshooting buttons make real API calls and can burn quota, so they
+# are off unless the operator explicitly opts in (ideally with app auth set).
+ENABLE_DIAGNOSTICS = _env_bool("ENABLE_DIAGNOSTICS", False)
 
 WEB_MODE = "Web Answer (Internet)"
 STUDY_MODES = (

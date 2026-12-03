@@ -11,6 +11,7 @@ from chatbot.gemini import (
     LocationNotSupportedError,
 )
 from chatbot.knowledge import Chunk, Document, KnowledgeIndex
+from chatbot.limits import UsageGuard
 
 
 class StubClientPool:
@@ -20,12 +21,10 @@ class StubClientPool:
         self.calls = 0
         self.result = result
         self.use_web_flags: list[bool] = []
-        self.force_flags: list[bool] = []
 
-    def generate(self, contents, system_prompt, use_web=False, force=False):
+    def generate(self, contents, system_prompt, use_web=False):
         self.calls += 1
         self.use_web_flags.append(use_web)
-        self.force_flags.append(force)
         return self.result
 
 
@@ -36,14 +35,17 @@ class FailingClientPool(StubClientPool):
         super().__init__()
         self.error = error
 
-    def generate(self, contents, system_prompt, use_web=False, force=False):
+    def generate(self, contents, system_prompt, use_web=False):
         self.calls += 1
         self.use_web_flags.append(use_web)
-        self.force_flags.append(force)
         raise self.error
 
 
-def _assistant(pool: StubClientPool | None = None) -> tuple[StudyAssistant, StubClientPool]:
+def _assistant(
+    pool: StubClientPool | None = None,
+    *,
+    usage_guard: UsageGuard | None = None,
+) -> tuple[StudyAssistant, StubClientPool]:
     index = KnowledgeIndex.from_documents(
         [
             Document(
@@ -54,7 +56,14 @@ def _assistant(pool: StubClientPool | None = None) -> tuple[StudyAssistant, Stub
         ]
     )
     pool = pool or StubClientPool()
-    return StudyAssistant(index, pool, system_prompt="test prompt", cache_size=8), pool
+    assistant = StudyAssistant(
+        index,
+        pool,
+        system_prompt="test prompt",
+        cache_size=8,
+        usage_guard=usage_guard,
+    )
+    return assistant, pool
 
 
 def test_greeting_does_not_call_the_model():
@@ -95,9 +104,7 @@ def test_web_mode_reports_when_search_was_unavailable():
     )
     assistant, pool = _assistant(StubClientPool(fallback))
 
-    answer = assistant.ask(
-        "What is market basket analysis?", mode="Web Answer (Internet)"
-    )
+    answer = assistant.ask("What is market basket analysis?", mode="Web Answer (Internet)")
 
     assert "Web search unavailable" in answer
     assert "quota" in answer
@@ -120,9 +127,7 @@ def test_degraded_web_answer_is_not_cached():
 
 
 def test_successful_web_answer_has_no_warning_and_is_cached():
-    grounded = GeneratedAnswer(
-        text="Grounded answer", web_requested=True, web_used=True
-    )
+    grounded = GeneratedAnswer(text="Grounded answer", web_requested=True, web_used=True)
     assistant, pool = _assistant(StubClientPool(grounded))
 
     first = assistant.ask("What is basket analysis?", mode="Web Answer (Internet)")
@@ -148,10 +153,9 @@ def test_prompt_does_not_ask_the_model_to_echo_the_mode():
 
 def test_web_quota_classification_is_reported_by_the_check():
     class StubCheckPool(StubClientPool):
-        def generate(self, contents, system_prompt, use_web=False, force=False):
+        def generate(self, contents, system_prompt, use_web=False):
             self.calls += 1
             self.use_web_flags.append(use_web)
-            self.force_flags.append(force)
             return GeneratedAnswer(
                 text="ok",
                 web_requested=True,
@@ -159,12 +163,11 @@ def test_web_quota_classification_is_reported_by_the_check():
                 web_error_code=429,
             )
 
-    assistant, pool = _assistant(StubCheckPool())
+    assistant, _pool = _assistant(StubCheckPool())
     result = assistant.check_web_search()
 
     assert "Web search unavailable" in result
     assert "429" in result
-    assert pool.force_flags == [True]
 
 
 def test_quota_failure_still_returns_a_simple_notes_answer():
@@ -190,9 +193,7 @@ def test_generic_failure_still_returns_a_simple_notes_answer():
 
 
 def test_location_failure_returns_notes_and_actionable_advice():
-    assistant, _pool = _assistant(
-        FailingClientPool(LocationNotSupportedError("location blocked"))
-    )
+    assistant, _pool = _assistant(FailingClientPool(LocationNotSupportedError("location blocked")))
 
     answer = assistant.ask("What is market basket analysis?")
 
@@ -203,9 +204,7 @@ def test_location_failure_returns_notes_and_actionable_advice():
 
 
 def test_location_failure_without_notes_explains_the_region_problem():
-    assistant, _pool = _assistant(
-        FailingClientPool(LocationNotSupportedError("location blocked"))
-    )
+    assistant, _pool = _assistant(FailingClientPool(LocationNotSupportedError("location blocked")))
 
     answer = assistant.ask("quantum chromodynamics")
 
@@ -291,4 +290,86 @@ def test_question_control_characters_are_removed_before_the_model():
     answer = assistant.ask("What is market basket analysis?\x7f\x01")
 
     assert answer == "Stub answer"
+    assert pool.calls == 1
+
+
+def _guard(now: float = 1_000_000.0, **overrides) -> UsageGuard:
+    settings = {
+        "enabled": True,
+        "session_per_hour": 2,
+        "session_per_day": 10,
+        "global_per_hour": 10,
+        "global_per_day": 10,
+    }
+    settings.update(overrides)
+    return UsageGuard(clock=lambda: now, **settings)
+
+
+def test_session_budget_is_enforced_and_returns_notes():
+    guard = _guard(session_per_hour=2)
+    assistant, pool = _assistant(usage_guard=guard)
+
+    assert assistant.ask("What is market basket analysis?", session_id="browser-a") == (
+        "Stub answer"
+    )
+    assert assistant.ask("Explain association rules", session_id="browser-a") == ("Stub answer")
+
+    third = assistant.ask("How does market basket analysis work?", session_id="browser-a")
+
+    assert "Notes-only answer" in third
+    assert "hourly AI budget is used up" in third
+    assert "association rules" in third
+    assert pool.calls == 2
+
+
+def test_budget_reply_is_used_when_the_notes_have_no_match():
+    guard = _guard(session_per_hour=1)
+    assistant, _pool = _assistant(usage_guard=guard)
+
+    assistant.ask("What is market basket analysis?", session_id="browser-a")
+    blocked = assistant.ask("quantum chromodynamics", session_id="browser-a")
+
+    assert "AI usage limit reached" in blocked
+    assert "hourly" in blocked
+
+
+def test_budget_is_counted_per_session():
+    guard = _guard(session_per_hour=1)
+    assistant, pool = _assistant(usage_guard=guard)
+
+    assistant.ask("What is market basket analysis?", session_id="browser-a")
+    assistant.ask("Explain association rules", session_id="browser-b")
+
+    assert pool.calls == 2
+
+
+def test_cached_answer_does_not_consume_the_budget():
+    guard = _guard(session_per_hour=1)
+    assistant, pool = _assistant(usage_guard=guard)
+
+    first = assistant.ask("What is market basket analysis?", session_id="browser-a")
+    second = assistant.ask("What is market basket analysis?", session_id="browser-a")
+
+    assert first == second == "Stub answer"
+    assert pool.calls == 1
+
+
+def test_greeting_does_not_consume_the_budget():
+    guard = _guard(session_per_hour=1)
+    assistant, _pool = _assistant(usage_guard=guard)
+
+    assert "Welcome" in assistant.ask("hello", session_id="browser-a")
+    assert assistant.ask("What is market basket analysis?", session_id="browser-a") == (
+        "Stub answer"
+    )
+
+
+def test_global_budget_blocks_every_session():
+    guard = _guard(global_per_hour=1)
+    assistant, pool = _assistant(usage_guard=guard)
+
+    assistant.ask("What is market basket analysis?", session_id="browser-a")
+    blocked = assistant.ask("Explain association rules", session_id="browser-b")
+
+    assert "shared hourly AI budget" in blocked
     assert pool.calls == 1

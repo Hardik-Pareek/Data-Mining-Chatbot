@@ -184,25 +184,48 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `OWNER_NAME` | `Hardik` | Name shown in the UI. |
 | `ASSISTANT_SUBJECT` | `Data Mining` | Subject used in the brand, greeting, and prompt. |
 | `ASSISTANT_AUDIENCE` | `an MBA student` | Audience described in the system prompt. |
-| `TOP_K` | `4` | Passages retrieved per question. |
+| `TOP_K` | `3` | Passages retrieved per question. |
 | `CHUNK_SIZE` | `220` | Words per retrieval chunk. |
 | `CHUNK_OVERLAP` | `40` | Overlap between chunks. |
-| `MAX_CONTEXT_CHARS` | `12000` | Maximum retrieved text sent to Gemini. |
-| `HISTORY_TURNS` | `4` | Previous messages included in the prompt. |
-| `HISTORY_CHARS` | `600` | Characters kept per previous message. |
-| `MAX_QUESTION_CHARS` | `4000` | Question length limit. |
-| `CACHE_SIZE` | `200` | Maximum cached answers. |
-| `MAX_OUTPUT_TOKENS` | `8192` | Gemini response limit, including thinking tokens. |
-| `REQUEST_TIMEOUT_MS` | `20000` | Per-request timeout. |
-| `KEY_COOLDOWN_SECONDS` | `90` | Key pause after a 429 quota error. |
+| `MAX_CONTEXT_CHARS` | `6000` | Maximum retrieved text sent to Gemini. |
+| `HISTORY_TURNS` | `2` | Previous messages included in the prompt. |
+| `HISTORY_CHARS` | `300` | Characters kept per previous message. |
+| `MAX_QUESTION_CHARS` | `2000` | Question length limit. |
+| `CACHE_SIZE` | `500` | Maximum cached answers. |
+| `MAX_OUTPUT_TOKENS` | `2048` | Gemini response limit, including thinking tokens. |
+| `REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout. |
+| `REQUEST_DEADLINE_MS` | `45000` | Total time one message may spend trying keys. |
+| `MAX_KEYS_PER_REQUEST` | `2` | Keys tried per generation pass before giving up. |
+| `KEY_COOLDOWN_SECONDS` | `60` | Key pause after a per-minute 429. |
+| `DAILY_COOLDOWN_SECONDS` | `3600` | Key and pool pause after a per-day 429. |
+| `USAGE_LIMITS_ENABLED` | `true` | Enable the per-session and shared request budgets. |
+| `SESSION_REQUESTS_PER_HOUR` | `10` | AI answers one browser session may request per hour. |
+| `SESSION_REQUESTS_PER_DAY` | `40` | AI answers one browser session may request per day. |
+| `GLOBAL_REQUESTS_PER_HOUR` | `30` | AI answers all visitors may request per hour. |
+| `GLOBAL_REQUESTS_PER_DAY` | `150` | AI answers all visitors may request per day. |
 | `ALLOW_PDF_UPLOAD` | `true` | Show the session PDF upload control. |
-| `MAX_PDF_UPLOAD_MB` | `20` | Upload size limit. |
-| `MAX_PDF_PAGES` | `400` | Pages parsed from an uploaded PDF. |
+| `MAX_PDF_UPLOAD_MB` | `8` | Upload size limit. |
+| `MAX_PDF_PAGES` | `150` | Pages parsed from an uploaded PDF. |
 | `GRADIO_USERNAME` | — | Basic-auth username (set with password). |
 | `GRADIO_PASSWORD` | — | Basic-auth password. |
+| `ENABLE_DIAGNOSTICS` | `false` | Show the public troubleshooting buttons (they make real API calls). |
 | `SHOW_ERRORS` | `false` | Show raw Gradio error details (local debugging only). |
 | `LOG_LEVEL` | `INFO` | Python logging level. |
 | `PORT` | `7860` | Server port; Render sets this automatically. |
+
+### Free-tier usage guard
+
+AI answers are counted against two fixed-window budgets: one per browser
+session and one shared by the whole process. Cached answers and greetings are
+free. When a budget is exhausted, the app returns the best matching PDF
+passages as a **Notes-only answer** and says when to try again; it never keeps
+calling Gemini. The guard resets on a rolling hour/day boundary and is cleared
+by a restart, which is acceptable for the free tier but not a hard billing
+control. Set `USAGE_LIMITS_ENABLED=false` only for local development.
+
+The troubleshooting buttons are hidden by default because each click makes a
+real Gemini request and can drain quota. Set `ENABLE_DIAGNOSTICS=true` on a
+private/password-protected deployment if you need them.
 
 ---
 
@@ -222,16 +245,18 @@ Every mode is instructed to include at least one practical example and to be hon
 
 **Web Answer (Internet)** needs Google Search grounding and a billing-enabled
 Gemini API key. If grounding is unavailable, the app still answers from your notes
-and adds a short banner with the reason. Open **⚙️ Troubleshooting → Check web
-search** to test it and see the exact quota, billing, or support error. An HTTP
-429 in that check means the project's Google Search quota is exhausted; enable
-billing or grounding for the project, or use a key with available quota.
+and adds a short banner with the reason. With `ENABLE_DIAGNOSTICS=true`, open
+**⚙️ Troubleshooting → Check web search** to test it and see the exact quota,
+billing, or support error. An HTTP 429 in that check means the project's Google
+Search quota is exhausted; enable billing or grounding for the project, or use a
+key with available quota.
 
 If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
 a network error), the assistant still returns the best matching PDF passages as a
-**Notes-only answer** with a clear label. Open **⚙️ Troubleshooting → Check note
-answering** to see the exact HTTP status, finish reason, token usage, the server's
-egress location, and whether the retrieved notes contain control characters.
+**Notes-only answer** with a clear label. With `ENABLE_DIAGNOSTICS=true`, open
+**⚙️ Troubleshooting → Check note answering** to see the exact HTTP status, finish
+reason, token usage, the server's egress location, and whether the retrieved notes
+contain control characters.
 
 ### Common errors
 

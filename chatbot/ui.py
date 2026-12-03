@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -280,6 +281,7 @@ def respond(
     mode: str,
     image_path: str | None,
     pdf_ids: Sequence[str] | None,
+    session_id: str | None = None,
 ) -> tuple[list[dict[str, str]], str, None, list[str]]:
     """Append the user message and the assistant answer to the chat history."""
 
@@ -305,6 +307,7 @@ def respond(
             mode=mode,
             image_path=image_path,
             pdf_ids=pdf_ids,
+            session_id=session_id,
         )
     except Exception:
         logger.exception("Error while generating chatbot response")
@@ -364,9 +367,11 @@ def add_pdf(
     return ids, "\n\n".join(status_parts), None
 
 
-def clear_chat() -> tuple[list[object], str, None]:
-    """Reset the conversation, image, and message box."""
+def clear_chat(assistant: StudyAssistant | None = None) -> tuple[list[object], str, None]:
+    """Reset the conversation and free any visitor PDFs held in memory."""
 
+    if assistant is not None:
+        assistant.clear_uploaded_pdfs()
     return [], "", None
 
 
@@ -414,6 +419,9 @@ def build_app(assistant: StudyAssistant):
             info="Web Answer uses Google Search; other modes answer from your notes.",
         )
 
+        # A per-browser session id lets the budget guard separate visitors.
+        session_state = gr.State("")
+
         chatbot = gr.Chatbot(
             height=460,
             label="Chatbot",
@@ -421,9 +429,7 @@ def build_app(assistant: StudyAssistant):
             **_chatbot_component_kwargs(),
         )
 
-        with gr.Accordion(
-            "📎 Add your own PDF or an image (optional)", open=False
-        ):
+        with gr.Accordion("📎 Add your own PDF or an image (optional)", open=False):
             with gr.Row(equal_height=True):
                 image_input = gr.Image(
                     type="filepath",
@@ -474,26 +480,29 @@ def build_app(assistant: StudyAssistant):
         with gr.Row():
             clear_btn = gr.Button("Clear Chat", elem_id="clear-chat")
 
-        with gr.Accordion("⚙️ Troubleshooting", open=False):
-            gr.Markdown(
-                "If an answer fails, run the checks below to see the exact "
-                "quota, request, model, or web-search error."
-            )
-            with gr.Row():
-                web_check_btn = gr.Button("Check web search", size="sm")
-                answer_check_btn = gr.Button("Check note answering", size="sm")
-            web_check_status = gr.Markdown("")
-            answer_check_status = gr.Markdown("")
-            web_check_btn.click(
-                fn=lambda: check_web_search(assistant),
-                inputs=[],
-                outputs=[web_check_status],
-            )
-            answer_check_btn.click(
-                fn=lambda: assistant.diagnose_answers(),
-                inputs=[],
-                outputs=[answer_check_status],
-            )
+        # These buttons make real Gemini requests and are deliberately hidden
+        # unless the operator opts in (ideally on a password-protected app).
+        if config.ENABLE_DIAGNOSTICS:
+            with gr.Accordion("⚙️ Troubleshooting", open=False):
+                gr.Markdown(
+                    "If an answer fails, run the checks below to see the exact "
+                    "quota, request, model, or web-search error."
+                )
+                with gr.Row():
+                    web_check_btn = gr.Button("Check web search", size="sm")
+                    answer_check_btn = gr.Button("Check note answering", size="sm")
+                web_check_status = gr.Markdown("")
+                answer_check_status = gr.Markdown("")
+                web_check_btn.click(
+                    fn=lambda: check_web_search(assistant),
+                    inputs=[],
+                    outputs=[web_check_status],
+                )
+                answer_check_btn.click(
+                    fn=lambda: assistant.diagnose_answers(),
+                    inputs=[],
+                    outputs=[answer_check_status],
+                )
 
         gr.HTML(
             f"""
@@ -503,17 +512,27 @@ def build_app(assistant: StudyAssistant):
         """
         )
 
-        shared_inputs = [message, chatbot, mode, image_input, pdf_state]
+        # Give every browser session an opaque token for the usage guard.
+        demo.load(fn=lambda: uuid.uuid4().hex, outputs=[session_state])
+
+        shared_inputs = [
+            message,
+            chatbot,
+            mode,
+            image_input,
+            pdf_state,
+            session_state,
+        ]
         submit_btn.click(
-            fn=lambda msg, hist, selected_mode, image, ids: respond(
-                assistant, msg, hist, selected_mode, image, ids
+            fn=lambda msg, hist, selected_mode, image, ids, session_id: respond(
+                assistant, msg, hist, selected_mode, image, ids, session_id
             ),
             inputs=shared_inputs,
             outputs=[chatbot, message, image_input, pdf_state],
         )
         message.submit(
-            fn=lambda msg, hist, selected_mode, image, ids: respond(
-                assistant, msg, hist, selected_mode, image, ids
+            fn=lambda msg, hist, selected_mode, image, ids, session_id: respond(
+                assistant, msg, hist, selected_mode, image, ids, session_id
             ),
             inputs=shared_inputs,
             outputs=[chatbot, message, image_input, pdf_state],
@@ -521,13 +540,13 @@ def build_app(assistant: StudyAssistant):
 
         if pdf_status is not None:
             clear_btn.click(
-                fn=lambda: (*clear_chat(), [], ""),
+                fn=lambda: (*clear_chat(assistant), [], ""),
                 inputs=[],
                 outputs=[chatbot, message, image_input, pdf_state, pdf_status],
             )
         else:
             clear_btn.click(
-                fn=lambda: (*clear_chat(), []),
+                fn=lambda: (*clear_chat(assistant), []),
                 inputs=[],
                 outputs=[chatbot, message, image_input, pdf_state],
             )
@@ -554,5 +573,7 @@ def launch_app(demo) -> None:
             }
         )
 
-    demo.queue(default_concurrency_limit=3, max_size=20)
+    # 0.1 CPU on the free Render instance: one generation at a time avoids
+    # starving the UI while a PDF is being parsed or an answer is generated.
+    demo.queue(default_concurrency_limit=1, max_size=10)
     demo.launch(**launch_kwargs)

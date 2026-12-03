@@ -19,7 +19,31 @@ services:
       - key: GEMINI_THINKING_LEVEL
         value: LOW
       - key: MAX_OUTPUT_TOKENS
-        value: "8192"
+        value: "2048"
+      - key: MAX_CONTEXT_CHARS
+        value: "6000"
+      - key: TOP_K
+        value: "3"
+      - key: MAX_KEYS_PER_REQUEST
+        value: "2"
+      - key: REQUEST_DEADLINE_MS
+        value: "45000"
+      - key: USAGE_LIMITS_ENABLED
+        value: "true"
+      - key: SESSION_REQUESTS_PER_HOUR
+        value: "10"
+      - key: SESSION_REQUESTS_PER_DAY
+        value: "40"
+      - key: GLOBAL_REQUESTS_PER_HOUR
+        value: "30"
+      - key: GLOBAL_REQUESTS_PER_DAY
+        value: "150"
+      - key: MAX_PDF_UPLOAD_MB
+        value: "8"
+      - key: MAX_PDF_PAGES
+        value: "150"
+      - key: ENABLE_DIAGNOSTICS
+        value: "false"
       - key: ASSISTANT_SUBJECT
         value: Data Mining
       - key: ALLOW_PDF_UPLOAD
