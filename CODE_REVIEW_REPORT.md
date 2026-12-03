@@ -275,6 +275,8 @@ phone; no code change can bypass Google's region restriction.
 | Live deployed Web Answer | Accurate quota banner shown; notes-based answer returned; no mode label leak |
 | Live deployed note diagnostic | `Server egress: Singapore, Singapore, SG — AS16509 Amazon.com, Inc.`; HTTP 400 `FAILED_PRECONDITION`: `User location is not supported for the API use`; 0 control characters |
 | Live deployed PDF question | `what is data mining` returned a labelled notes-only answer with the real page-7 definition instead of the generic error |
+| Live deployed Web Answer (new build) | A search-only 429 no longer blocks keys needed for plain answers; with the region block still present it returns the labelled page-7 notes-only answer |
+| Live deployed diagnostic | Reports `Server egress: Singapore, Singapore, SG — AS16509 Amazon.com, Inc.`, the exact HTTP 400, and the region hint |
 
 The server test used a dummy Gemini key, so no real model call was made. A live
 answer test requires the user's own key.
