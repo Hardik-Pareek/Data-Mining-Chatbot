@@ -246,9 +246,9 @@ Live verification after deploy:
   real definition from page 7, not a generic error;
 - the retrieved context reported **0 control characters**.
 
-The remaining production blocker is operational: the current Render service still
-sits in a region Google rejects. Create the backend in Oregon or run it on the
-phone; no code change can bypass Google's region restriction.
+The remaining production blocker is operational: Google still rejects the current
+Render service's data-center egress. Create the backend in Oregon or run it on the
+phone; no code change can change where the server's requests to Gemini come from.
 
 ---
 
