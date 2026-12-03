@@ -98,6 +98,8 @@ Data-Mining-Chatbot/
 │   ├── data_mining_Notes (1).pdf
 │   └── README.txt
 ├── netlify/index.html          # Public landing page with loading screen
+├── docs/PHONE_ALWAYS_ON.md     # Phone, PC, tunnel, and Render always-on guide
+├── scripts/                    # Termux, ADB, and boot helpers
 ├── tests/                      # Offline unit tests
 ├── .github/workflows/ci.yml    # Ruff + Pytest on every push
 ├── .env.example
@@ -252,8 +254,12 @@ The public deployment uses a static Netlify landing page that embeds the Gradio 
 2. Runtime: **Python**.
 3. Build command: `pip install -r requirements.txt`.
 4. Start command: `python app.py`.
-5. Add `GEMINI_API_KEY` (or `GEMINI_KEY_1` … `GEMINI_KEY_9`) under **Environment**.
-6. Deploy and copy the service URL, for example `https://your-service.onrender.com`.
+5. Choose the **Oregon (US West)** region. Gemini rejects some hosting egress
+   regions with `400 FAILED_PRECONDITION: User location is not supported for the
+   API use`; Render Singapore has been affected, and an existing service cannot
+   change region.
+6. Add `GEMINI_API_KEY` (or `GEMINI_KEY_1` … `GEMINI_KEY_9`) under **Environment**.
+7. Deploy and copy the service URL, for example `https://your-service.onrender.com`.
 
 `render.yaml` is included as a reference. The dashboard flow above is the simplest beginner route.
 
@@ -270,6 +276,7 @@ The public deployment uses a static Netlify landing page that embeds the Gradio 
 - The Render filesystem is ephemeral. Startup PDFs should live in the repository (only if you have permission to publish them) or in persistent storage.
 - Netlify only serves the static page; all Python, Gemini, retrieval, and image work happens on Render.
 - Do not use uptime pings to bypass Render's free-tier sleep policy.
+- For a phone, PC, or tunnel setup, see [docs/PHONE_ALWAYS_ON.md](docs/PHONE_ALWAYS_ON.md). Running the backend on the phone in India is also a supported way to avoid the region restriction.
 
 More detail: [README_DEPLOYMENT.md](README_DEPLOYMENT.md).
 
