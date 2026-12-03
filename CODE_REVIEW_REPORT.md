@@ -208,10 +208,21 @@ Notes request (4 chunks, 5140 chars, 0 control chars): same HTTP 400
 
 All eight configured keys failed identically. The problem was therefore not the
 PDFs, the model name, the prompt, or a single exhausted key: Google was rejecting
-the **Render service's egress region**. This is a known issue for Render's
-Singapore region; the fix is to run the backend in a supported region such as
-Oregon (US West). A service region cannot be changed after creation, so a new
-Render service is required. Running the backend on the phone (India is a
+the **Render service's egress region**. A second diagnostic version printed the
+server's own coarse egress location:
+
+```text
+Server egress: Singapore, Singapore, SG — AS16509 Amazon.com, Inc.
+```
+
+Singapore is on Google's published list of supported countries, so this is not a
+simple country restriction. It matches reports from other developers whose cloud
+servers in listed data-center regions were rejected in the same way, with some
+recovering after moving the service to another region and others after a few
+days. Google does not document how it geolocates data-center egress. The practical
+fix is therefore to move the backend to a different hosting region, such as
+Oregon (US West). A Render service's region cannot be changed after creation, so
+a new Render service is required. Running the backend on the phone (India is a
 supported Gemini region) is the other supported option.
 
 The application was also masking this `400` as a generic error and had two
@@ -225,6 +236,7 @@ latent PDF problems, so the following fixes were made:
 | PDF text contained `0x7f` and other C0/C1 controls | `sanitize_text` removes controls, zero-width spaces, and direction marks at ingestion, chunking, and question cleanup |
 | Gemini 3 thinking tokens could consume the whole output budget | `MAX_OUTPUT_TOKENS` defaults to 8192 and `GEMINI_THINKING_LEVEL=LOW` leaves room for the visible answer |
 | The empty-answer reason was hidden | `_finish_response` records the finish reason, block reason, and thought-token count |
+| A grounded 429 cooled the key down for plain answers | A search-only quota error no longer blocks the key; Web Answer falls back to a plain model answer with the honest banner |
 | Troubleshooting only checked web search | Added **Check note answering**, which reports HTTP status, finish reason, token usage, control-character count, the server's coarse egress location, and the location hint |
 
 Live verification after deploy:
@@ -245,7 +257,7 @@ phone; no code change can bypass Google's region restriction.
 | Check | Result |
 |---|---|
 | `ruff check .` | Passed, 0 issues |
-| `pytest` | 41 passed |
+| `pytest` | 42 passed |
 | GitHub Actions `CI` workflow | Passed: lint + tests, no annotations |
 | `python -m compileall app.py chatbot tests` | Passed |
 | Build Gradio app on Gradio 6.33 | Passed |
@@ -261,7 +273,7 @@ phone; no code change can bypass Google's region restriction.
 | Browser tab title | Shows the app name instead of `Gradio` |
 | Live deployed web check | HTTP 429: Google Search quota for the API key is used up |
 | Live deployed Web Answer | Accurate quota banner shown; notes-based answer returned; no mode label leak |
-| Live deployed note diagnostic | HTTP 400 `FAILED_PRECONDITION`: `User location is not supported for the API use`; 0 control characters |
+| Live deployed note diagnostic | `Server egress: Singapore, Singapore, SG — AS16509 Amazon.com, Inc.`; HTTP 400 `FAILED_PRECONDITION`: `User location is not supported for the API use`; 0 control characters |
 | Live deployed PDF question | `what is data mining` returned a labelled notes-only answer with the real page-7 definition instead of the generic error |
 
 The server test used a dummy Gemini key, so no real model call was made. A live
@@ -273,14 +285,17 @@ answer test requires the user's own key.
 
 ### Immediate blockers
 
-- **The Render service's region is rejected by Gemini.** The live diagnostic is
-  definitive: `HTTP 400 FAILED_PRECONDITION: User location is not supported for
+- **Gemini rejects the Render service's datacenter egress.** The live diagnostic
+  is definitive: `Server egress: Singapore, Singapore, SG — AS16509 Amazon.com,
+  Inc.` with `HTTP 400 FAILED_PRECONDITION: User location is not supported for
   the API use`. All eight keys fail identically, and the retrieved notes contain
-  no control characters. The application now answers simple PDF questions with a
-  labelled notes-only extract, but AI-written answers require a supported egress
-  region. Create a new Render service in **Oregon (US West)** and point
-  `netlify/index.html`'s `CHATBOT_URL` at it, or run the backend on the phone
-  (India is supported). A region cannot be changed on an existing Render service.
+  no control characters. Singapore is officially listed as supported, so this is
+  a data-center geolocation rejection rather than a country restriction. The
+  application now answers simple PDF questions with a labelled notes-only
+  extract, but AI-written answers require a different egress. Create a new Render
+  service in **Oregon (US West)** and point `netlify/index.html`'s `CHATBOT_URL`
+  at it, or run the backend on the phone (India is supported). A region cannot be
+  changed on an existing Render service.
 - **Google Search grounding quota returns HTTP 429.** The live check is
   definitive: `the Gemini web-search quota for this API key is used up`. The
   application fix is deployed, but Web Answer cannot search until the Gemini

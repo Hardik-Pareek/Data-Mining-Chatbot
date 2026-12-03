@@ -85,9 +85,9 @@ class GenerationDiagnostic:
 
 
 LOCATION_HINT = (
-    "Google is blocking this server's location. Move the backend to a supported "
-    "region (for example Render Oregon / US West), or run it on your phone in a "
-    "supported country. Changing the API key will not fix this."
+    "Google is blocking this server's datacenter location. Move the backend to a "
+    "supported region (for example Render Oregon / US West), or run it on your "
+    "phone in a supported country. Changing the API key will not fix this."
 )
 
 
@@ -339,8 +339,9 @@ class GeminiClientPool:
                     last_code,
                     exc,
                 )
-                if last_code == 429:
-                    self._block_key(key_name, started_at, exc)
+                # A grounded request can exhaust only the Google Search quota,
+                # so do not cool the key down for plain answers: the fallback
+                # below retries without the tool and reports its own error.
                 if last_kind in (WEB_FAILURE_BILLING, WEB_FAILURE_UNSUPPORTED):
                     # Every key would be rejected for the same reason.
                     break

@@ -6,12 +6,13 @@ the realistic options and gives copy-paste commands for each.
 
 > **Why this matters more now:** the live Render service returns
 > `400 FAILED_PRECONDITION: User location is not supported for the API use`.
-> Google rejects the server's egress region (Render Singapore is a known-affected
-> region), so the app can only return labelled notes extracts until the backend
-> runs somewhere Google supports. A phone in India calls Gemini from the phone's
-> own network, so the phone option below fixes both the cold start and the region
-> block. The tunnel only handles incoming traffic; it does not change the phone's
-> Gemini egress location.
+> The diagnostic shows the server egresses from **Singapore, SG** (Render's
+> Singapore region). Singapore is on Google's published list, yet Google rejects
+> this data-center address, so the app can only return labelled notes extracts
+> until the backend calls Gemini from somewhere else. A phone in India calls
+> Gemini from the phone's own network, so the phone option below fixes both the
+> cold start and the location rejection. The tunnel only handles incoming
+> traffic; it does not change the phone's Gemini egress location.
 
 ## Important reality check
 

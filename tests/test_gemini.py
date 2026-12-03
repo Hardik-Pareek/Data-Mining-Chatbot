@@ -121,6 +121,33 @@ def test_empty_model_response_names_the_finish_reason():
     assert "no answer text" in str(caught.value)
 
 
+class FakeResponse:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.candidates = ()
+        self.prompt_feedback = None
+        self.usage_metadata = None
+
+
+def test_web_quota_falls_back_to_a_plain_model_answer():
+    def call(*args, **_kwargs):
+        use_web = args[3] if len(args) > 3 else False
+        if use_web:
+            raise _api_error(429, "RESOURCE_EXHAUSTED")
+        return FakeResponse("notes answer")
+
+    pool = _plain_pool(call)
+
+    result = pool.generate(["hello"], "system", use_web=True)
+
+    assert result.web_requested is True
+    assert result.web_used is False
+    assert result.web_failure is not None
+    assert "quota" in result.web_failure
+    assert result.text == "notes answer"
+    assert pool._key_blocked_until == {}
+
+
 def test_location_rejection_is_reported_actionably():
     location_error = errors.APIError(
         400,

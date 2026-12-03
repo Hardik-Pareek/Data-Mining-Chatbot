@@ -32,11 +32,11 @@ landing page that embeds the backend in an iframe.
 4. Build command: `pip install -r requirements.txt`.
 5. Start command: `python app.py`.
 6. Choose the **Free** instance.
-7. Choose the **Oregon (US West)** region. Gemini rejects some hosting egress
-   regions with `400 FAILED_PRECONDITION: User location is not supported for the
-   API use`; Render Singapore has been affected. A service's region cannot be
-   changed after creation, so create a new Oregon service if the old one fails
-   the **Check note answering** diagnostic.
+7. Choose the **Oregon (US West)** region. Gemini rejected this deployment's
+   Singapore data-center egress with `400 FAILED_PRECONDITION: User location is
+   not supported for the API use`, even though Singapore is on Google's published
+   list. A service's region cannot be changed after creation, so create a new
+   Oregon service if the old one fails the **Check note answering** diagnostic.
 8. In **Environment**, add one of:
    - `GEMINI_API_KEY`, or
    - `GEMINI_KEY_1` … `GEMINI_KEY_9` for a key pool.
