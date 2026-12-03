@@ -246,9 +246,12 @@ Live verification after deploy:
   real definition from page 7, not a generic error;
 - the retrieved context reported **0 control characters**.
 
-The remaining production blocker is operational: Google still rejects the current
-Render service's data-center egress. Create the backend in Oregon or run it on the
-phone; no code change can change where the server's requests to Gemini come from.
+A new Render service was created at
+<https://data-mining-chatbot-2puz.onrender.com> and checked once. Gemini answers
+normally from it, so the location rejection was tied to the old service's
+Singapore egress, not the keys, model, PDFs, or code. `netlify/index.html` now
+points at the working service. The only remaining limitation is Google Search
+grounding quota, which still returns HTTP 429 for Web Answer.
 
 ---
 
@@ -277,6 +280,7 @@ phone; no code change can change where the server's requests to Gemini come from
 | Live deployed PDF question | `what is data mining` returned a labelled notes-only answer with the real page-7 definition instead of the generic error |
 | Live deployed Web Answer (new build) | A search-only 429 no longer blocks keys needed for plain answers; with the region block still present it returns the labelled page-7 notes-only answer |
 | Live deployed diagnostic | Reports `Server egress: Singapore, Singapore, SG — AS16509 Amazon.com, Inc.`, the exact HTTP 400, and the region hint |
+| New Render service checked once | `Check note answering`: tiny request and 4-chunk notes request both succeeded; `what is data mining` returned a real AI answer with the correct page-7 definition; Web Answer still reports HTTP 429 search quota |
 
 The server test used a dummy Gemini key, so no real model call was made. A live
 answer test requires the user's own key.
@@ -285,19 +289,15 @@ answer test requires the user's own key.
 
 ## 4. Remaining Work (Prioritised)
 
+### Resolved
+
+- **The old Render service's Singapore egress was rejected by Gemini.** The new
+  service at <https://data-mining-chatbot-2puz.onrender.com> produced a tiny
+  plain answer (`OK`) and a real notes-grounded answer in one check. The frontend
+  now points at it.
+
 ### Immediate blockers
 
-- **Gemini rejects the Render service's datacenter egress.** The live diagnostic
-  is definitive: `Server egress: Singapore, Singapore, SG — AS16509 Amazon.com,
-  Inc.` with `HTTP 400 FAILED_PRECONDITION: User location is not supported for
-  the API use`. All eight keys fail identically, and the retrieved notes contain
-  no control characters. Singapore is officially listed as supported, so this is
-  a data-center geolocation rejection rather than a country restriction. The
-  application now answers simple PDF questions with a labelled notes-only
-  extract, but AI-written answers require a different egress. Create a new Render
-  service in **Oregon (US West)** and point `netlify/index.html`'s `CHATBOT_URL`
-  at it, or run the backend on the phone (India is supported). A region cannot be
-  changed on an existing Render service.
 - **Google Search grounding quota returns HTTP 429.** The live check is
   definitive: `the Gemini web-search quota for this API key is used up`. The
   application fix is deployed, but Web Answer cannot search until the Gemini

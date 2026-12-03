@@ -203,7 +203,7 @@ This is the simplest reliable public setup:
 Then leave `CHATBOT_URL` as:
 
 ```js
-const CHATBOT_URL = "https://data-mining-chatbot.onrender.com";
+const CHATBOT_URL = "https://data-mining-chatbot-2puz.onrender.com";
 ```
 
 ---
