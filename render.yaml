@@ -42,6 +42,8 @@ services:
         value: "8"
       - key: MAX_PDF_PAGES
         value: "150"
+      - key: STUDY_GUIDE_FILE
+        value: Data_Mining_Complete_Study_Guide.pdf
       - key: ENABLE_DIAGNOSTICS
         value: "false"
       - key: ASSISTANT_SUBJECT

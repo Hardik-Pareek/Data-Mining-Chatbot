@@ -118,6 +118,13 @@ GLOBAL_REQUESTS_PER_HOUR = _env_int("GLOBAL_REQUESTS_PER_HOUR", 30, minimum=1)
 GLOBAL_REQUESTS_PER_DAY = _env_int("GLOBAL_REQUESTS_PER_DAY", 150, minimum=1)
 
 # ---------------------------------------------------------------------------
+# Study guide download
+# ---------------------------------------------------------------------------
+# Filename inside PDF_DIR that the "Download study guide" button serves. Set it
+# to a different name if you replace the generated guide with your own PDF.
+STUDY_GUIDE_FILE = _env_str("STUDY_GUIDE_FILE", "Data_Mining_Complete_Study_Guide.pdf")
+
+# ---------------------------------------------------------------------------
 # PDF upload settings
 # ---------------------------------------------------------------------------
 ALLOW_PDF_UPLOAD = _env_bool("ALLOW_PDF_UPLOAD", True)
