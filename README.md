@@ -230,8 +230,8 @@ billing or grounding for the project, or use a key with available quota.
 If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
 a network error), the assistant still returns the best matching PDF passages as a
 **Notes-only answer** with a clear label. Open **⚙️ Troubleshooting → Check note
-answering** to see the exact HTTP status, finish reason, token usage, and whether
-the retrieved notes contain control characters.
+answering** to see the exact HTTP status, finish reason, token usage, the server's
+egress location, and whether the retrieved notes contain control characters.
 
 ### Common errors
 

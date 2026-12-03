@@ -259,6 +259,32 @@ def test_notes_fallback_skips_a_table_of_contents_chunk():
     assert "Data mining is the process" in answer
 
 
+def test_diagnostic_reports_egress_without_the_ip(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return (
+                b'{"city":"Singapore","region":"Singapore","country":"SG",'
+                b'"org":"AS123 Example Hosting","ip":"203.0.113.9"}'
+            )
+
+    monkeypatch.setattr(
+        "chatbot.assistant.urllib.request.urlopen",
+        lambda *_args, **_kwargs: FakeResponse(),
+    )
+
+    location = StudyAssistant._server_egress_location()
+
+    assert "Singapore" in location
+    assert "Example Hosting" in location
+    assert "203.0.113.9" not in location
+
+
 def test_question_control_characters_are_removed_before_the_model():
     assistant, pool = _assistant()
 

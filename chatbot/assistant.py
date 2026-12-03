@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
+import urllib.request
 from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
@@ -445,12 +447,38 @@ Instructions:
                 lines.append(f"💡 {result.hint}")
         return "\n".join(lines)
 
+    @staticmethod
+    def _server_egress_location() -> str:
+        """Return the server's coarse egress location for the diagnostic.
+
+        Gemini decides the caller's region from the egress IP, which is usually
+        the hosting provider rather than the user. Only city/region/country and
+        the network operator are shown; the IP address is never displayed.
+        """
+
+        try:
+            request = urllib.request.Request(
+                "https://ipinfo.io/json",
+                headers={"User-Agent": "data-mining-chatbot-diagnostic"},
+            )
+            with urllib.request.urlopen(request, timeout=6) as response:
+                data = json.load(response)
+        except Exception:
+            return "unknown (location lookup failed)"
+
+        city = data.get("city") or "unknown city"
+        region = data.get("region") or "unknown region"
+        country = data.get("country") or "unknown country"
+        org = data.get("org") or "unknown network"
+        return f"{city}, {region}, {country} — {org}"
+
     def diagnose_answers(self) -> str:
         """Test plain generation and the real notes prompt, with exact details."""
 
         lines = [
             f"**Model:** `{config.MODEL}` · "
-            f"**API keys:** {self.client_pool.key_count}"
+            f"**API keys:** {self.client_pool.key_count}",
+            f"**Server egress:** {self._server_egress_location()}",
         ]
 
         tiny = self.client_pool.diagnose_plain(

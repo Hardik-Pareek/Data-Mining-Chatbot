@@ -225,7 +225,7 @@ latent PDF problems, so the following fixes were made:
 | PDF text contained `0x7f` and other C0/C1 controls | `sanitize_text` removes controls, zero-width spaces, and direction marks at ingestion, chunking, and question cleanup |
 | Gemini 3 thinking tokens could consume the whole output budget | `MAX_OUTPUT_TOKENS` defaults to 8192 and `GEMINI_THINKING_LEVEL=LOW` leaves room for the visible answer |
 | The empty-answer reason was hidden | `_finish_response` records the finish reason, block reason, and thought-token count |
-| Troubleshooting only checked web search | Added **Check note answering**, which reports HTTP status, finish reason, token usage, control-character count, and the location hint |
+| Troubleshooting only checked web search | Added **Check note answering**, which reports HTTP status, finish reason, token usage, control-character count, the server's coarse egress location, and the location hint |
 
 Live verification after deploy:
 
@@ -245,7 +245,7 @@ phone; no code change can bypass Google's region restriction.
 | Check | Result |
 |---|---|
 | `ruff check .` | Passed, 0 issues |
-| `pytest` | 40 passed |
+| `pytest` | 41 passed |
 | GitHub Actions `CI` workflow | Passed: lint + tests, no annotations |
 | `python -m compileall app.py chatbot tests` | Passed |
 | Build Gradio app on Gradio 6.33 | Passed |
