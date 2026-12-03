@@ -187,6 +187,57 @@ the notes without leaking the study-mode label.
 This is a Google AI Studio / Google Cloud project setting, not a code bug. The
 model itself answers normally; only the Google Search tool is quota-limited.
 
+### 2.9 PDF-answer failure root cause and fix
+
+A screenshot showed **Exam Answer** returning the generic
+“Sorry, I couldn't generate a response right now” message for the simple question
+`what is data mining`. Two consecutive requests against the deployed Gradio API
+failed in 0.6–0.9 seconds, which ruled out a slow model call. Local retrieval was
+healthy: the real knowledge base produced 4 relevant passages (5,140 characters)
+including the definition.
+
+A new **Check note answering** diagnostic was deployed and called against the live
+service. It returned the exact cause:
+
+```text
+Tiny plain request:  HTTP 400 · FAILED_PRECONDITION
+User location is not supported for the API use.
+
+Notes request (4 chunks, 5140 chars, 0 control chars): same HTTP 400
+```
+
+All eight configured keys failed identically. The problem was therefore not the
+PDFs, the model name, the prompt, or a single exhausted key: Google was rejecting
+the **Render service's egress region**. This is a known issue for Render's
+Singapore region; the fix is to run the backend in a supported region such as
+Oregon (US West). A service region cannot be changed after creation, so a new
+Render service is required. Running the backend on the phone (India is a
+supported Gemini region) is the other supported option.
+
+The application was also masking this `400` as a generic error and had two
+latent PDF problems, so the following fixes were made:
+
+| Issue | Fix |
+|---|---|
+| The app reported every failure as “check your API key/quota” | `LocationNotSupportedError` now identifies Google's region rejection and the diagnostic prints an actionable `💡` hint |
+| Simple questions showed only an error when the model was unreachable | Added a labelled **Notes-only answer** that copies the best PDF passages; it skips table-of-contents/dot-leader chunks and is never cached |
+| A first-request quota sweep returned the generic error | `_generate_plain` now raises `AllKeysCoolingDownError` when every key returns 429, even on the first sweep |
+| PDF text contained `0x7f` and other C0/C1 controls | `sanitize_text` removes controls, zero-width spaces, and direction marks at ingestion, chunking, and question cleanup |
+| Gemini 3 thinking tokens could consume the whole output budget | `MAX_OUTPUT_TOKENS` defaults to 8192 and `GEMINI_THINKING_LEVEL=LOW` leaves room for the visible answer |
+| The empty-answer reason was hidden | `_finish_response` records the finish reason, block reason, and thought-token count |
+| Troubleshooting only checked web search | Added **Check note answering**, which reports HTTP status, finish reason, token usage, control-character count, and the location hint |
+
+Live verification after deploy:
+
+- the diagnostic reported the exact HTTP 400 and the region hint;
+- `what is data mining` returned a labelled notes-only answer beginning with the
+  real definition from page 7, not a generic error;
+- the retrieved context reported **0 control characters**.
+
+The remaining production blocker is operational: the current Render service still
+sits in a region Google rejects. Create the backend in Oregon or run it on the
+phone; no code change can bypass Google's region restriction.
+
 ---
 
 ## 3. Verification Performed
@@ -194,7 +245,7 @@ model itself answers normally; only the Google Search tool is quota-limited.
 | Check | Result |
 |---|---|
 | `ruff check .` | Passed, 0 issues |
-| `pytest` | 24 passed |
+| `pytest` | 40 passed |
 | GitHub Actions `CI` workflow | Passed: lint + tests, no annotations |
 | `python -m compileall app.py chatbot tests` | Passed |
 | Build Gradio app on Gradio 6.33 | Passed |
@@ -210,6 +261,8 @@ model itself answers normally; only the Google Search tool is quota-limited.
 | Browser tab title | Shows the app name instead of `Gradio` |
 | Live deployed web check | HTTP 429: Google Search quota for the API key is used up |
 | Live deployed Web Answer | Accurate quota banner shown; notes-based answer returned; no mode label leak |
+| Live deployed note diagnostic | HTTP 400 `FAILED_PRECONDITION`: `User location is not supported for the API use`; 0 control characters |
+| Live deployed PDF question | `what is data mining` returned a labelled notes-only answer with the real page-7 definition instead of the generic error |
 
 The server test used a dummy Gemini key, so no real model call was made. A live
 answer test requires the user's own key.
@@ -218,8 +271,16 @@ answer test requires the user's own key.
 
 ## 4. Remaining Work (Prioritised)
 
-### Immediate blocker
+### Immediate blockers
 
+- **The Render service's region is rejected by Gemini.** The live diagnostic is
+  definitive: `HTTP 400 FAILED_PRECONDITION: User location is not supported for
+  the API use`. All eight keys fail identically, and the retrieved notes contain
+  no control characters. The application now answers simple PDF questions with a
+  labelled notes-only extract, but AI-written answers require a supported egress
+  region. Create a new Render service in **Oregon (US West)** and point
+  `netlify/index.html`'s `CHATBOT_URL` at it, or run the backend on the phone
+  (India is supported). A region cannot be changed on an existing Render service.
 - **Google Search grounding quota returns HTTP 429.** The live check is
   definitive: `the Gemini web-search quota for this API key is used up`. The
   application fix is deployed, but Web Answer cannot search until the Gemini

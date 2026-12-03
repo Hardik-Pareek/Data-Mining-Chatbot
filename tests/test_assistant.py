@@ -1,11 +1,16 @@
 from chatbot.assistant import (
     GENERIC_ERROR_REPLY,
+    LOCATION_REPLY,
     NO_QUESTION_REPLY,
     QUOTA_REPLY,
     StudyAssistant,
 )
-from chatbot.gemini import AllKeysCoolingDownError, GeneratedAnswer
-from chatbot.knowledge import Document, KnowledgeIndex
+from chatbot.gemini import (
+    AllKeysCoolingDownError,
+    GeneratedAnswer,
+    LocationNotSupportedError,
+)
+from chatbot.knowledge import Chunk, Document, KnowledgeIndex
 
 
 class StubClientPool:
@@ -184,6 +189,29 @@ def test_generic_failure_still_returns_a_simple_notes_answer():
     assert "association rules" in answer
 
 
+def test_location_failure_returns_notes_and_actionable_advice():
+    assistant, _pool = _assistant(
+        FailingClientPool(LocationNotSupportedError("location blocked"))
+    )
+
+    answer = assistant.ask("What is market basket analysis?")
+
+    assert "Notes-only answer" in answer
+    assert "supported region" in answer
+    assert "Render Oregon" in answer
+    assert "association rules" in answer
+
+
+def test_location_failure_without_notes_explains_the_region_problem():
+    assistant, _pool = _assistant(
+        FailingClientPool(LocationNotSupportedError("location blocked"))
+    )
+
+    answer = assistant.ask("quantum chromodynamics")
+
+    assert answer == LOCATION_REPLY
+
+
 def test_failed_answer_without_notes_match_keeps_the_honest_error():
     assistant, _pool = _assistant(FailingClientPool(AllKeysCoolingDownError()))
 
@@ -207,6 +235,28 @@ def test_notes_fallback_is_not_cached():
     assistant.ask("What is market basket analysis?")
 
     assert pool.calls == 2
+
+
+def test_notes_fallback_skips_a_table_of_contents_chunk():
+    table_of_contents = Chunk(
+        source="notes.pdf",
+        page=2,
+        text="Mining . . . . . . . . . . . . . . . . . . . . . 7",
+    )
+    definition = Chunk(
+        source="notes.pdf",
+        page=7,
+        text="Data mining is the process of discovering useful patterns.",
+    )
+
+    answer = StudyAssistant._notes_fallback(
+        [table_of_contents, definition],
+        "the Gemini request failed",
+        GENERIC_ERROR_REPLY,
+    )
+
+    assert "Mining . . ." not in answer
+    assert "Data mining is the process" in answer
 
 
 def test_question_control_characters_are_removed_before_the_model():

@@ -3,6 +3,9 @@ services:
     name: data-mining-chatbot-api
     runtime: python
     plan: free
+    # Gemini rejects requests from some egress regions (notably Render
+    # Singapore). Oregon / US West is a known-good region for this service.
+    region: oregon
     buildCommand: pip install -r requirements.txt
     startCommand: python app.py
     healthCheckPath: /

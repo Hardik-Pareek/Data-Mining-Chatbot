@@ -18,6 +18,7 @@ from .gemini import (
     GeminiClientPool,
     GeneratedAnswer,
     GenerationDiagnostic,
+    LocationNotSupportedError,
 )
 from .knowledge import (
     Chunk,
@@ -43,6 +44,12 @@ GENERIC_ERROR_REPLY = (
     "Sorry, I couldn't generate a response right now. Please try again. "
     "If the problem continues, check the server logs and your Gemini API "
     "key/quota settings."
+)
+LOCATION_REPLY = (
+    "Google's Gemini API rejected this server because its location is not "
+    "supported. Move the backend to a supported region (for example Render "
+    "Oregon / US West), or run it on your phone, then try again. Changing the "
+    "API key will not fix a location restriction."
 )
 
 GREETINGS = frozenset(
@@ -218,7 +225,14 @@ Instructions:
         )
 
     @staticmethod
+    def _looks_like_table_of_contents(text: str) -> bool:
+        """Detect dot-leader/index pages that make poor fallback answers."""
+
+        return text.count(" . ") >= 10
+
+    @classmethod
     def _notes_fallback(
+        cls,
         chunks: Sequence[Chunk],
         label: str,
         error_reply: str,
@@ -230,9 +244,16 @@ Instructions:
         text, not a generated explanation.
         """
 
+        useful = [
+            chunk
+            for chunk in chunks
+            if not cls._looks_like_table_of_contents(chunk.text)
+        ]
+        candidates = useful or list(chunks)
+
         excerpts: list[str] = []
         used_chars = 0
-        for chunk in chunks:
+        for chunk in candidates[:2]:
             remaining = MAX_FALLBACK_CHARS - used_chars
             if remaining <= 0:
                 break
@@ -346,6 +367,14 @@ Instructions:
                 "all Gemini keys are over their quota",
                 QUOTA_REPLY,
             )
+        except LocationNotSupportedError:
+            logger.warning("Gemini blocked the request because of the server region.")
+            return self._notes_fallback(
+                chunks,
+                "Google rejects Gemini requests from this server's region; move "
+                "the backend to a supported region (for example Render Oregon)",
+                LOCATION_REPLY,
+            )
         except Exception:
             logger.exception("Answer generation failed. Mode: %s", mode)
             return self._notes_fallback(
@@ -412,6 +441,8 @@ Instructions:
                     f"Tokens: thinking={result.thought_tokens}, "
                     f"answer={result.answer_tokens}"
                 )
+            if result.hint:
+                lines.append(f"💡 {result.hint}")
         return "\n".join(lines)
 
     def diagnose_answers(self) -> str:

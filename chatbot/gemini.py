@@ -45,6 +45,10 @@ class GenerationError(RuntimeError):
     """Raised when no configured key could produce an answer."""
 
 
+class LocationNotSupportedError(GenerationError):
+    """Raised when Google rejects a request because of the server's region."""
+
+
 @dataclass(frozen=True, slots=True)
 class GeneratedAnswer:
     """A model answer plus what happened to the optional web search."""
@@ -77,6 +81,18 @@ class GenerationDiagnostic:
     block_reason: str | None = None
     thought_tokens: int = 0
     answer_tokens: int = 0
+    hint: str | None = None
+
+
+LOCATION_HINT = (
+    "Google is blocking this server's location. Move the backend to a supported "
+    "region (for example Render Oregon / US West), or run it on your phone in a "
+    "supported country. Changing the API key will not fix this."
+)
+
+
+def _is_location_error(exc: Exception) -> bool:
+    return "location is not supported" in _safe_detail(exc).lower()
 
 
 def load_api_keys() -> list[tuple[str, str]]:
@@ -393,6 +409,7 @@ class GeminiClientPool:
                 error_code=code,
                 error_status=str(getattr(exc, "status", "") or "") or None,
                 error_message=_safe_detail(exc),
+                hint=LOCATION_HINT if _is_location_error(exc) else None,
             )
         except Exception as exc:
             return GenerationDiagnostic(
@@ -555,6 +572,9 @@ class GeminiClientPool:
             raise AllKeysCoolingDownError(
                 "Every available API key hit the Gemini quota or rate limit."
             )
+
+        if isinstance(last_error, errors.APIError) and _is_location_error(last_error):
+            raise LocationNotSupportedError(LOCATION_HINT) from last_error
 
         if isinstance(last_error, errors.APIError):
             status = getattr(last_error, "status", None) or ""

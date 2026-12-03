@@ -231,6 +231,15 @@ a network error), the assistant still returns the best matching PDF passages as 
 answering** to see the exact HTTP status, finish reason, token usage, and whether
 the retrieved notes contain control characters.
 
+### Common errors
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `400 FAILED_PRECONDITION: User location is not supported for the API use` | Google rejects the **server's** egress region, even if you are in a supported country. Render Singapore has been affected. | Move the backend to a supported region, such as **Render Oregon (US West)**. An existing Render service cannot change region, so create a new Oregon service and update `CHATBOT_URL` in `netlify/index.html`. Changing the API key does not help. |
+| `All API keys are over their quota right now` | Every key returned HTTP 429. | Wait for the quota window to reset, add another `GEMINI_KEY_n`, or enable billing. |
+| `❌ Web search unavailable` | Google Search grounding is not enabled or has no quota. | Normal notes answers still work. Enable grounding/billing or use a key with Search quota. |
+| `Notes-only answer` | The model could not be reached, so the app copied the best PDF passages instead. | Read the troubleshooting check for the exact error; the app resumes AI answers automatically when the model is reachable. |
+
 ---
 
 ## Deploy to Render + Netlify

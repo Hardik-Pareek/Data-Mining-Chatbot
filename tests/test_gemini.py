@@ -11,6 +11,7 @@ from chatbot.gemini import (
     AllKeysCoolingDownError,
     GeminiClientPool,
     GenerationError,
+    LocationNotSupportedError,
     _classify_web_failure,
     _error_code,
 )
@@ -118,3 +119,29 @@ def test_empty_model_response_names_the_finish_reason():
         pool._generate_plain(["hello"], "system")
 
     assert "no answer text" in str(caught.value)
+
+
+def test_location_rejection_is_reported_actionably():
+    location_error = errors.APIError(
+        400,
+        {
+            "error": {
+                "code": 400,
+                "status": "FAILED_PRECONDITION",
+                "message": "User location is not supported for the API use.",
+            }
+        },
+    )
+
+    pool = _plain_pool(lambda *_args, **_kwargs: (_ for _ in ()).throw(location_error))
+
+    with pytest.raises(LocationNotSupportedError) as caught:
+        pool._generate_plain(["hello"], "system")
+
+    message = str(caught.value)
+    assert "supported region" in message
+    assert "API key" in message
+
+    diagnostic = pool.diagnose_plain(["hello"], "system")
+    assert diagnostic.hint is not None
+    assert "Render Oregon" in diagnostic.hint
