@@ -4,6 +4,7 @@ from chatbot.knowledge import (
     Document,
     KnowledgeIndex,
     normalize_token,
+    sanitize_text,
     split_into_chunks,
     tokenize,
 )
@@ -82,3 +83,48 @@ def test_fingerprint_changes_when_content_changes():
         [Document(source="notes.pdf", page=1, text="completely different content")]
     )
     assert first.fingerprint != second.fingerprint
+
+
+def test_sanitize_text_removes_pdf_control_characters():
+    raw = "QUICK REVISION \x7f Data mining\n\x01valid, novel, useful\x0b patterns\x00"
+    cleaned = sanitize_text(raw)
+
+    assert "\x7f" not in cleaned
+    assert "\x01" not in cleaned
+    assert "\x0b" not in cleaned
+    assert "\x00" not in cleaned
+    assert "QUICK REVISION" in cleaned
+    assert "valid, novel, useful" in cleaned
+
+
+def test_chunks_never_contain_control_characters():
+    documents = [
+        Document(
+            source="notes.pdf",
+            page=1,
+            text="Data mining \x7f discovers \u200bvalid, novel, useful patterns.",
+        )
+    ]
+    chunks = split_into_chunks(documents, chunk_size=20, overlap=5)
+
+    assert chunks
+    for chunk in chunks:
+        assert all(
+            ord(character) >= 32 or character in "\n\t\r"
+            for character in chunk.text
+        )
+
+
+def test_retrieved_context_is_clean():
+    documents = [
+        Document(
+            source="notes.pdf",
+            page=1,
+            text="Data mining \x7f discovers valid, novel, useful patterns.",
+        )
+    ]
+    index = KnowledgeIndex.from_documents(documents, chunk_size=20, overlap=5)
+    context, _chunks = index.retrieve("what is data mining")
+
+    assert "Data mining" in context
+    assert "\x7f" not in context

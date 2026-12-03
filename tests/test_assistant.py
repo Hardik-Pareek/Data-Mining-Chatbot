@@ -1,5 +1,10 @@
-from chatbot.assistant import NO_QUESTION_REPLY, StudyAssistant
-from chatbot.gemini import GeneratedAnswer
+from chatbot.assistant import (
+    GENERIC_ERROR_REPLY,
+    NO_QUESTION_REPLY,
+    QUOTA_REPLY,
+    StudyAssistant,
+)
+from chatbot.gemini import AllKeysCoolingDownError, GeneratedAnswer
 from chatbot.knowledge import Document, KnowledgeIndex
 
 
@@ -17,6 +22,20 @@ class StubClientPool:
         self.use_web_flags.append(use_web)
         self.force_flags.append(force)
         return self.result
+
+
+class FailingClientPool(StubClientPool):
+    """Raise a chosen error instead of returning a model answer."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def generate(self, contents, system_prompt, use_web=False, force=False):
+        self.calls += 1
+        self.use_web_flags.append(use_web)
+        self.force_flags.append(force)
+        raise self.error
 
 
 def _assistant(pool: StubClientPool | None = None) -> tuple[StudyAssistant, StubClientPool]:
@@ -141,3 +160,59 @@ def test_web_quota_classification_is_reported_by_the_check():
     assert "Web search unavailable" in result
     assert "429" in result
     assert pool.force_flags == [True]
+
+
+def test_quota_failure_still_returns_a_simple_notes_answer():
+    assistant, pool = _assistant(FailingClientPool(AllKeysCoolingDownError()))
+
+    answer = assistant.ask("What is market basket analysis?")
+
+    assert "Notes-only answer" in answer
+    assert "all Gemini keys are over their quota" in answer
+    assert "notes.pdf, page 1" in answer
+    assert "association rules" in answer
+    assert pool.calls == 1
+
+
+def test_generic_failure_still_returns_a_simple_notes_answer():
+    assistant, _pool = _assistant(FailingClientPool(RuntimeError("boom")))
+
+    answer = assistant.ask("What is market basket analysis?")
+
+    assert "Notes-only answer" in answer
+    assert "the Gemini request failed" in answer
+    assert "association rules" in answer
+
+
+def test_failed_answer_without_notes_match_keeps_the_honest_error():
+    assistant, _pool = _assistant(FailingClientPool(AllKeysCoolingDownError()))
+
+    answer = assistant.ask("quantum chromodynamics")
+
+    assert answer == QUOTA_REPLY
+
+
+def test_generic_failure_keeps_the_generic_message_without_notes():
+    assistant, _pool = _assistant(FailingClientPool(RuntimeError("boom")))
+
+    answer = assistant.ask("quantum chromodynamics")
+
+    assert answer == GENERIC_ERROR_REPLY
+
+
+def test_notes_fallback_is_not_cached():
+    assistant, pool = _assistant(FailingClientPool(AllKeysCoolingDownError()))
+
+    assistant.ask("What is market basket analysis?")
+    assistant.ask("What is market basket analysis?")
+
+    assert pool.calls == 2
+
+
+def test_question_control_characters_are_removed_before_the_model():
+    assistant, pool = _assistant()
+
+    answer = assistant.ask("What is market basket analysis?\x7f\x01")
+
+    assert answer == "Stub answer"
+    assert pool.calls == 1

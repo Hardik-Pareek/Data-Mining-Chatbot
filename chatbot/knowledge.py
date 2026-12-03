@@ -25,6 +25,12 @@ logger = logging.getLogger(__name__)
 
 _WORD_PATTERN = re.compile(r"[a-z0-9]+")
 _PDF_MAGIC = b"%PDF-"
+# Extracted PDFs often contain C0/C1 controls, zero-width spaces, and direction
+# marks. They make search tokens messy and can make the model API reject a
+# request, so they are removed before anything is indexed or sent.
+_CONTROL_PATTERN = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\ufeff]"
+)
 
 STOP_WORDS = frozenset(
     {
@@ -90,13 +96,26 @@ def normalize_token(token: str) -> str:
     return token
 
 
-def _clean_page_text(text: str) -> str:
-    """Remove control characters and normalise whitespace from extracted text."""
+def sanitize_text(text: str) -> str:
+    """Replace control/format characters and normalise whitespace.
 
-    text = text.replace("\x00", " ").replace("\ufffd", " ")
+    ``0x7f`` (DEL) is common as a decorative bullet in PDF notes, and other
+    invisible characters survive extraction just as often. They used to leak
+    into the prompt, so this runs both when a PDF is read and when a chunk is
+    created from a document supplied directly (for example in tests).
+    """
+
+    text = (text or "").replace("\ufffd", " ")
+    text = _CONTROL_PATTERN.sub(" ", text)
     text = re.sub(r"[ \t\u00a0]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def _clean_page_text(text: str) -> str:
+    """Remove control characters and normalise whitespace from extracted text."""
+
+    return sanitize_text(text)
 
 
 def tokenize(text: str) -> list[str]:
@@ -185,7 +204,7 @@ def split_into_chunks(
     chunks: list[Chunk] = []
 
     for document in documents:
-        words = document.text.split()
+        words = sanitize_text(document.text).split()
         for start in range(0, len(words), step):
             text = " ".join(words[start : start + chunk_size]).strip()
             if text:

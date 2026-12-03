@@ -1,8 +1,16 @@
+import threading
+
+import pytest
+from google.genai import errors
+
 from chatbot.gemini import (
     WEB_FAILURE_BILLING,
     WEB_FAILURE_QUOTA,
     WEB_FAILURE_UNAVAILABLE,
     WEB_FAILURE_UNSUPPORTED,
+    AllKeysCoolingDownError,
+    GeminiClientPool,
+    GenerationError,
     _classify_web_failure,
     _error_code,
 )
@@ -45,3 +53,68 @@ def test_tool_support_errors_are_classified_as_unsupported():
 def test_network_errors_are_transient():
     kind, code = _classify_web_failure(ConnectionError("connection reset"))
     assert (kind, code) == (WEB_FAILURE_UNAVAILABLE, None)
+
+
+def _api_error(code: int, status: str) -> errors.APIError:
+    return errors.APIError(
+        code,
+        {"error": {"code": code, "status": status, "message": "test failure"}},
+    )
+
+
+def _plain_pool(call, *, keys: int = 2) -> GeminiClientPool:
+    """Build a pool without creating real clients or reading real API keys."""
+
+    pool = GeminiClientPool.__new__(GeminiClientPool)
+    pool.model = "test-model"
+    pool.max_output_tokens = 8192
+    pool.thinking_level = None
+    pool.key_cooldown_seconds = 90
+    pool._lock = threading.Lock()
+    pool._current_index = 0
+    pool._key_blocked_until = {}
+    pool._clients = [(f"GEMINI_KEY_{number + 1}", object()) for number in range(keys)]
+    pool._web_blocked_until = 0.0
+    pool._web_failure = None
+    pool._web_error_code = None
+    pool._call = call
+    return pool
+
+
+def test_first_request_quota_sweep_raises_quota_error():
+    def quota(*_args, **_kwargs):
+        raise _api_error(429, "RESOURCE_EXHAUSTED")
+
+    pool = _plain_pool(quota)
+
+    with pytest.raises(AllKeysCoolingDownError):
+        pool._generate_plain(["hello"], "system")
+
+
+def test_plain_request_error_keeps_the_http_detail():
+    def bad_request(*_args, **_kwargs):
+        raise _api_error(400, "INVALID_ARGUMENT")
+
+    pool = _plain_pool(bad_request)
+
+    with pytest.raises(GenerationError) as caught:
+        pool._generate_plain(["hello"], "system")
+
+    message = str(caught.value)
+    assert "HTTP 400" in message
+    assert "INVALID_ARGUMENT" in message
+
+
+def test_empty_model_response_names_the_finish_reason():
+    class EmptyResponse:
+        text = ""
+        candidates = ()
+        prompt_feedback = None
+        usage_metadata = None
+
+    pool = _plain_pool(lambda *_args, **_kwargs: EmptyResponse())
+
+    with pytest.raises(GenerationError) as caught:
+        pool._generate_plain(["hello"], "system")
+
+    assert "no answer text" in str(caught.value)

@@ -476,15 +476,23 @@ def build_app(assistant: StudyAssistant):
 
         with gr.Accordion("⚙️ Troubleshooting", open=False):
             gr.Markdown(
-                "If a **Web Answer** says web search is unavailable, run the "
-                "check below to see the exact reason."
+                "If an answer fails, run the checks below to see the exact "
+                "quota, request, model, or web-search error."
             )
-            web_check_btn = gr.Button("Check web search", size="sm")
+            with gr.Row():
+                web_check_btn = gr.Button("Check web search", size="sm")
+                answer_check_btn = gr.Button("Check note answering", size="sm")
             web_check_status = gr.Markdown("")
+            answer_check_status = gr.Markdown("")
             web_check_btn.click(
                 fn=lambda: check_web_search(assistant),
                 inputs=[],
                 outputs=[web_check_status],
+            )
+            answer_check_btn.click(
+                fn=lambda: assistant.diagnose_answers(),
+                inputs=[],
+                outputs=[answer_check_status],
             )
 
         gr.HTML(

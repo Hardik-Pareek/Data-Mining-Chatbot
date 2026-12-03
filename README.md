@@ -177,6 +177,7 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `GEMINI_API_KEY` | — | Single Gemini key. |
 | `GEMINI_KEY_1` … `GEMINI_KEY_9` | — | Optional key pool; takes priority over `GEMINI_API_KEY`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name. |
+| `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort for Gemini 3 models (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
 | `PDF_DIR` | `./knowledge_base` | Folder containing startup PDFs. |
 | `OWNER_NAME` | `Hardik` | Name shown in the UI. |
 | `ASSISTANT_SUBJECT` | `Data Mining` | Subject used in the brand, greeting, and prompt. |
@@ -189,7 +190,7 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `HISTORY_CHARS` | `600` | Characters kept per previous message. |
 | `MAX_QUESTION_CHARS` | `4000` | Question length limit. |
 | `CACHE_SIZE` | `200` | Maximum cached answers. |
-| `MAX_OUTPUT_TOKENS` | `2048` | Gemini response limit. |
+| `MAX_OUTPUT_TOKENS` | `8192` | Gemini response limit, including thinking tokens. |
 | `REQUEST_TIMEOUT_MS` | `20000` | Per-request timeout. |
 | `KEY_COOLDOWN_SECONDS` | `90` | Key pause after a 429 quota error. |
 | `ALLOW_PDF_UPLOAD` | `true` | Show the session PDF upload control. |
@@ -223,6 +224,12 @@ and adds a short banner with the reason. Open **⚙️ Troubleshooting → Check
 search** to test it and see the exact quota, billing, or support error. An HTTP
 429 in that check means the project's Google Search quota is exhausted; enable
 billing or grounding for the project, or use a key with available quota.
+
+If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
+a network error), the assistant still returns the best matching PDF passages as a
+**Notes-only answer** with a clear label. Open **⚙️ Troubleshooting → Check note
+answering** to see the exact HTTP status, finish reason, token usage, and whether
+the retrieved notes contain control characters.
 
 ---
 

@@ -71,7 +71,20 @@ AUDIENCE = _env_str("ASSISTANT_AUDIENCE", "an MBA student")
 # Gemini settings
 # ---------------------------------------------------------------------------
 MODEL = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
-MAX_OUTPUT_TOKENS = _env_int("MAX_OUTPUT_TOKENS", 2048, minimum=1)
+MAX_OUTPUT_TOKENS = _env_int("MAX_OUTPUT_TOKENS", 8192, minimum=1)
+# Gemini 3 models spend part of the output budget on thinking. "LOW" keeps
+# answers fast and leaves room for the visible answer. Set the variable to
+# "off" for a model that does not support thinking.
+_raw_thinking_level = os.getenv("GEMINI_THINKING_LEVEL", "LOW").strip().upper()
+if _raw_thinking_level in {"", "OFF", "NONE", "DISABLED"}:
+    THINKING_LEVEL: str | None = None
+elif _raw_thinking_level in {"MINIMAL", "LOW", "MEDIUM", "HIGH"}:
+    THINKING_LEVEL = _raw_thinking_level
+else:
+    raise RuntimeError(
+        "GEMINI_THINKING_LEVEL must be MINIMAL, LOW, MEDIUM, HIGH, or off, "
+        f"got {_raw_thinking_level!r}."
+    )
 REQUEST_TIMEOUT_MS = _env_int("REQUEST_TIMEOUT_MS", 20000, minimum=1000)
 KEY_COOLDOWN_SECONDS = _env_int("KEY_COOLDOWN_SECONDS", 90, minimum=1)
 

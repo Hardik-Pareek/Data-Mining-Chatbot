@@ -40,6 +40,8 @@ landing page that embeds the backend in an iframe.
    | Variable | Default | Notes |
    |---|---|---|
    | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Must be available to your key/project. |
+   | `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
+   | `MAX_OUTPUT_TOKENS` | `8192` | Includes thinking tokens, so keep it generously sized. |
    | `ASSISTANT_SUBJECT` | `Data Mining` | Reuse the app for another course. |
    | `ASSISTANT_AUDIENCE` | `an MBA student` | Audience in the system prompt. |
    | `ALLOW_PDF_UPLOAD` | `true` | Set `false` to hide the PDF upload control. |

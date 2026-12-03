@@ -13,8 +13,19 @@ from PIL import Image
 
 from . import config
 from .cache import AnswerCache
-from .gemini import AllKeysCoolingDownError, GeminiClientPool, GeneratedAnswer
-from .knowledge import KnowledgeIndex, UploadedPdf, ingest_uploaded_pdf
+from .gemini import (
+    AllKeysCoolingDownError,
+    GeminiClientPool,
+    GeneratedAnswer,
+    GenerationDiagnostic,
+)
+from .knowledge import (
+    Chunk,
+    KnowledgeIndex,
+    UploadedPdf,
+    ingest_uploaded_pdf,
+    sanitize_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +61,7 @@ THANKS = frozenset({"thanks", "thank you", "thankyou"})
 
 MAX_UPLOADED_INDEXES = 8
 MAX_COMBINED_INDEXES = 8
+MAX_FALLBACK_CHARS = 1600
 
 
 class StudyAssistant:
@@ -153,7 +165,7 @@ class StudyAssistant:
 
     @staticmethod
     def _clean_question(question: str | None) -> str:
-        cleaned = (question or "").strip()
+        cleaned = sanitize_text((question or "").strip())
         if len(cleaned) > config.MAX_QUESTION_CHARS:
             cleaned = cleaned[: config.MAX_QUESTION_CHARS].rstrip()
         return cleaned
@@ -205,6 +217,42 @@ Instructions:
             f"\n\n{answer}"
         )
 
+    @staticmethod
+    def _notes_fallback(
+        chunks: Sequence[Chunk],
+        label: str,
+        error_reply: str,
+    ) -> str:
+        """Return a labelled extractive answer when the model is unavailable.
+
+        A simple definition question can still be answered from the PDFs even
+        during a quota outage. The banner makes it clear that this is copied
+        text, not a generated explanation.
+        """
+
+        excerpts: list[str] = []
+        used_chars = 0
+        for chunk in chunks:
+            remaining = MAX_FALLBACK_CHARS - used_chars
+            if remaining <= 0:
+                break
+            text = chunk.text.strip()
+            if not text:
+                continue
+            text = text[:remaining].rstrip()
+            excerpts.append(f"**{chunk.source}, page {chunk.page}**\n\n{text}")
+            used_chars += len(text)
+
+        if not excerpts:
+            return error_reply
+
+        banner = (
+            "> 📄 **Notes-only answer** — the AI model is unavailable right now "
+            f"({label}). This is copied directly from your course PDFs, not "
+            "written by the model."
+        )
+        return f"{banner}\n\n" + "\n\n---\n\n".join(excerpts)
+
     # ------------------------------------------------------------------
     # Main entry point used by the UI
     # ------------------------------------------------------------------
@@ -234,6 +282,8 @@ Instructions:
             if greeting in THANKS:
                 return THANKS_REPLY
 
+        chunks: list[Chunk] = []
+
         try:
             previous_text, last_user = self._read_history(history)
             index = self._index_for(pdf_ids)
@@ -256,7 +306,7 @@ Instructions:
                     logger.info("Cache hit. Mode: %s", mode)
                     return cached
 
-            context, _chunks = index.retrieve(question, last_user)
+            context, chunks = index.retrieve(question, last_user)
             prompt = self._build_prompt(
                 question=question,
                 mode=mode,
@@ -291,10 +341,18 @@ Instructions:
 
         except AllKeysCoolingDownError:
             logger.warning("All Gemini keys are cooling down.")
-            return QUOTA_REPLY
+            return self._notes_fallback(
+                chunks,
+                "all Gemini keys are over their quota",
+                QUOTA_REPLY,
+            )
         except Exception:
             logger.exception("Answer generation failed. Mode: %s", mode)
-            return GENERIC_ERROR_REPLY
+            return self._notes_fallback(
+                chunks,
+                "the Gemini request failed",
+                GENERIC_ERROR_REPLY,
+            )
 
     def check_web_search(self) -> str:
         """Run a tiny grounded request and explain whether web search works."""
@@ -325,3 +383,73 @@ Instructions:
             "Enable Google Search grounding and check the billing/quota for this "
             "API key. Normal note-based answers keep working without it."
         )
+
+    @staticmethod
+    def _format_diagnostic(label: str, result: GenerationDiagnostic) -> str:
+        icon = "✅" if result.ok else "❌"
+        lines = [
+            f"{icon} **{label}** — model `{result.model}`, "
+            f"{result.elapsed_seconds:.2f}s"
+        ]
+        if result.ok:
+            snippet = " ".join(result.text.split())[:160]
+            lines.append(f"Answer: `{snippet}`")
+        else:
+            details: list[str] = []
+            if result.error_code:
+                details.append(f"HTTP {result.error_code}")
+            if result.error_status:
+                details.append(result.error_status)
+            if result.finish_reason:
+                details.append(f"finish reason: {result.finish_reason}")
+            if result.block_reason:
+                details.append(f"block reason: {result.block_reason}")
+            if result.error_message:
+                details.append(result.error_message)
+            lines.append(" · ".join(details) or "Unknown error")
+            if result.thought_tokens or result.answer_tokens:
+                lines.append(
+                    f"Tokens: thinking={result.thought_tokens}, "
+                    f"answer={result.answer_tokens}"
+                )
+        return "\n".join(lines)
+
+    def diagnose_answers(self) -> str:
+        """Test plain generation and the real notes prompt, with exact details."""
+
+        lines = [
+            f"**Model:** `{config.MODEL}` · "
+            f"**API keys:** {self.client_pool.key_count}"
+        ]
+
+        tiny = self.client_pool.diagnose_plain(
+            ["Reply with exactly: OK"],
+            "You are a short connectivity test. Answer in one or two words.",
+        )
+        lines.append(self._format_diagnostic("Tiny plain request", tiny))
+
+        question = "what is data mining"
+        context, chunks = self.index.retrieve(question)
+        control_chars = sum(
+            1
+            for character in context
+            if (ord(character) < 32 and character not in "\n\t\r")
+            or ord(character) == 127
+        )
+        prompt = self._build_prompt(
+            question=question,
+            mode=config.DEFAULT_MODE,
+            previous_text="No previous conversation.",
+            context=context,
+            has_image=False,
+        )
+        notes = self.client_pool.diagnose_plain([prompt], self.system_prompt)
+        lines.append(
+            self._format_diagnostic(
+                "Notes request "
+                f"({len(chunks)} chunks, {len(context)} chars, "
+                f"{control_chars} control chars)",
+                notes,
+            )
+        )
+        return "\n\n".join(lines)

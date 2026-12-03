@@ -56,6 +56,29 @@ class GeneratedAnswer:
     web_error_code: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class GenerationDiagnostic:
+    """Sanitized details from one model request.
+
+    The troubleshooting screen uses this instead of exposing a stack trace, so
+    the user can see whether the problem is quota, request validation, an empty
+    response, or the network without leaking an API key.
+    """
+
+    ok: bool
+    model: str
+    elapsed_seconds: float
+    text: str = ""
+    key_name: str | None = None
+    error_code: int | None = None
+    error_status: str | None = None
+    error_message: str | None = None
+    finish_reason: str | None = None
+    block_reason: str | None = None
+    thought_tokens: int = 0
+    answer_tokens: int = 0
+
+
 def load_api_keys() -> list[tuple[str, str]]:
     """Read ``GEMINI_KEY_1..9`` (or ``GEMINI_API_KEY``) from the environment."""
 
@@ -114,6 +137,33 @@ def _response_text(response: object) -> str:
     return (text or "").strip()
 
 
+def _finish_reason(response: object) -> str:
+    candidates = getattr(response, "candidates", None) or []
+    candidate = candidates[0] if candidates else None
+    return str(getattr(candidate, "finish_reason", "") or "")
+
+
+def _block_reason(response: object) -> str:
+    feedback = getattr(response, "prompt_feedback", None)
+    return str(getattr(feedback, "block_reason", "") or "")
+
+
+def _token_count(response: object, attribute: str) -> int:
+    usage = getattr(response, "usage_metadata", None)
+    try:
+        return int(getattr(usage, attribute, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _safe_detail(exc: Exception, limit: int = 300) -> str:
+    """Return a short, single-line error description safe for the UI."""
+
+    message = getattr(exc, "message", None) or str(exc)
+    message = " ".join(str(message).split())
+    return message[:limit]
+
+
 class GeminiClientPool:
     """Thread-safe round-robin pool of Gemini clients."""
 
@@ -123,6 +173,7 @@ class GeminiClientPool:
         *,
         model: str = config.MODEL,
         max_output_tokens: int = config.MAX_OUTPUT_TOKENS,
+        thinking_level: str | None = config.THINKING_LEVEL,
         request_timeout_ms: int = config.REQUEST_TIMEOUT_MS,
         key_cooldown_seconds: int = config.KEY_COOLDOWN_SECONDS,
     ):
@@ -131,6 +182,7 @@ class GeminiClientPool:
 
         self.model = model
         self.max_output_tokens = max_output_tokens
+        self.thinking_level = thinking_level
         self.key_cooldown_seconds = key_cooldown_seconds
         self._clients = [
             (
@@ -182,9 +234,15 @@ class GeminiClientPool:
         system_prompt: str,
         use_web: bool,
     ):
+        thinking_config = (
+            types.ThinkingConfig(thinking_level=self.thinking_level)
+            if self.thinking_level
+            else None
+        )
         generate_config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             max_output_tokens=self.max_output_tokens,
+            thinking_config=thinking_config,
             tools=(
                 [types.Tool(google_search=types.GoogleSearch())] if use_web else None
             ),
@@ -218,11 +276,7 @@ class GeminiClientPool:
         """
 
         if force:
-            with self._lock:
-                self._web_blocked_until = 0.0
-                self._web_failure = None
-                self._web_error_code = None
-                self._key_blocked_until.clear()
+            self._clear_cooldowns()
 
         if not use_web:
             return GeneratedAnswer(text=self._generate_plain(contents, system_prompt))
@@ -300,6 +354,70 @@ class GeminiClientPool:
         )
 
     # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+    def diagnose_plain(
+        self,
+        contents: list[object],
+        system_prompt: str,
+    ) -> GenerationDiagnostic:
+        """Send one tiny ungrounded request and return sanitized details.
+
+        This is intentionally separate from ``_generate_plain``: it never
+        rotates keys, never changes the cooldown state permanently, and reports
+        the exact HTTP status, finish reason, and token usage so the
+        troubleshooting UI can explain what is actually failing.
+        """
+
+        self._clear_cooldowns()
+        available = self._available_keys()
+        if not available:
+            return GenerationDiagnostic(
+                ok=False,
+                model=self.model,
+                elapsed_seconds=0.0,
+                error_message="No API key is configured.",
+            )
+
+        key_name, client, _index = available[0]
+        started_at = time.time()
+        try:
+            response = self._call(client, contents, system_prompt, False)
+        except errors.APIError as exc:
+            code = _error_code(exc)
+            return GenerationDiagnostic(
+                ok=False,
+                model=self.model,
+                elapsed_seconds=round(time.time() - started_at, 2),
+                key_name=key_name,
+                error_code=code,
+                error_status=str(getattr(exc, "status", "") or "") or None,
+                error_message=_safe_detail(exc),
+            )
+        except Exception as exc:
+            return GenerationDiagnostic(
+                ok=False,
+                model=self.model,
+                elapsed_seconds=round(time.time() - started_at, 2),
+                key_name=key_name,
+                error_message=f"{type(exc).__name__}: {_safe_detail(exc)}",
+            )
+
+        answer = _response_text(response)
+        return GenerationDiagnostic(
+            ok=bool(answer),
+            model=self.model,
+            elapsed_seconds=round(time.time() - started_at, 2),
+            text=answer[:200],
+            key_name=key_name,
+            error_message=None if answer else "The model returned no text.",
+            finish_reason=_finish_reason(response) or None,
+            block_reason=_block_reason(response) or None,
+            thought_tokens=_token_count(response, "thoughts_token_count"),
+            answer_tokens=_token_count(response, "candidates_token_count"),
+        )
+
+    # ------------------------------------------------------------------
     # Key handling
     # ------------------------------------------------------------------
     def _available_keys(self) -> list[tuple[str, genai.Client, int]]:
@@ -332,12 +450,21 @@ class GeminiClientPool:
         self, response: object, key_name: str, started_at: float
     ) -> str:
         answer = _response_text(response)
-        if not answer:
-            raise GenerationError(f"{self.model} returned an empty answer.")
+        finish_reason = _finish_reason(response)
+        block_reason = _block_reason(response)
+        thought_tokens = _token_count(response, "thoughts_token_count")
+        answer_tokens = _token_count(response, "candidates_token_count")
 
-        candidates = getattr(response, "candidates", None) or []
-        candidate = candidates[0] if candidates else None
-        if "MAX_TOKENS" in str(getattr(candidate, "finish_reason", "")):
+        if not answer:
+            reason = finish_reason or block_reason or "no text returned"
+            detail = f"{self.model} returned no answer text ({reason})."
+            if thought_tokens:
+                detail += f" Thinking used {thought_tokens} tokens."
+            if block_reason:
+                detail += f" Prompt block reason: {block_reason}."
+            raise GenerationError(detail)
+
+        if "MAX_TOKENS" in finish_reason:
             answer += "\n\n*(The answer was cut off. Ask me to continue.)*"
 
         usage = getattr(response, "usage_metadata", None)
@@ -346,16 +473,30 @@ class GeminiClientPool:
             key_name=key_name,
             status="Success",
             elapsed=round(elapsed, 2),
+            finish_reason=finish_reason or "STOP",
             input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
-            output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+            output_tokens=answer_tokens,
+            thought_tokens=thought_tokens,
         )
         return answer
+
+    def _clear_cooldowns(self) -> None:
+        """Forget all key and web pauses (used by force checks)."""
+
+        with self._lock:
+            self._web_blocked_until = 0.0
+            self._web_failure = None
+            self._web_error_code = None
+            self._key_blocked_until.clear()
 
     def _generate_plain(self, contents: list[object], system_prompt: str) -> str:
         """Answer without the search tool, rotating keys on quota errors."""
 
         last_error: Exception | None = None
+        last_code: int | None = None
         keys_tried = 0
+        quota_failures = 0
+        other_failure = False
 
         for key_name, client, index in self._available_keys():
             keys_tried += 1
@@ -369,30 +510,40 @@ class GeminiClientPool:
             except errors.APIError as exc:
                 last_error = exc
                 code = _error_code(exc)
+                last_code = code
                 if code == 429:
+                    quota_failures += 1
                     self._block_key(key_name, started_at, exc)
                 else:
+                    other_failure = True
                     self._log_request(
                         key_name=key_name,
                         status="Failed",
                         elapsed=round(time.time() - started_at, 2),
-                        error=f"API error {code}: {exc}",
+                        error=f"API error {code}: {_safe_detail(exc)}",
                     )
                     logger.warning(
-                        "Gemini API error: key=%s code=%s", key_name, code
+                        "Gemini API error: key=%s code=%s detail=%s",
+                        key_name,
+                        code,
+                        _safe_detail(exc),
                     )
                 if code in (400, 404):
                     break  # a bad request or missing model affects every key
             except Exception as exc:  # network errors, timeouts, empty responses
                 last_error = exc
+                other_failure = True
                 self._log_request(
                     key_name=key_name,
                     status="Failed",
                     elapsed=round(time.time() - started_at, 2),
-                    error=f"{type(exc).__name__}: {exc}",
+                    error=f"{type(exc).__name__}: {_safe_detail(exc)}",
                 )
                 logger.warning(
-                    "Request failed: key=%s %s", key_name, type(exc).__name__
+                    "Request failed: key=%s type=%s detail=%s",
+                    key_name,
+                    type(exc).__name__,
+                    _safe_detail(exc),
                 )
 
         if keys_tried == 0:
@@ -400,4 +551,25 @@ class GeminiClientPool:
                 "All API keys are cooling down after quota errors."
             )
 
-        raise GenerationError("Gemini could not generate an answer.") from last_error
+        if quota_failures == keys_tried and not other_failure:
+            raise AllKeysCoolingDownError(
+                "Every available API key hit the Gemini quota or rate limit."
+            )
+
+        if isinstance(last_error, errors.APIError):
+            status = getattr(last_error, "status", None) or ""
+            label = f"HTTP {last_code}" if last_code else "API error"
+            detail = f"Gemini {label}"
+            if status:
+                detail += f" {status}"
+            message = _safe_detail(last_error)
+            if message:
+                detail += f": {message}"
+            raise GenerationError(detail) from last_error
+
+        if last_error is not None:
+            raise GenerationError(
+                f"{type(last_error).__name__}: {_safe_detail(last_error)}"
+            ) from last_error
+
+        raise GenerationError("Gemini could not generate an answer.")
