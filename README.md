@@ -221,9 +221,10 @@ AI answers are counted against two fixed-window budgets: one per browser
 session and one shared by the whole process. Cached answers and greetings are
 free. When a budget is exhausted, the app returns the best matching PDF
 passages as a **Notes-only answer** and says when to try again; it never keeps
-calling Gemini. The guard resets on a rolling hour/day boundary and is cleared
-by a restart, which is acceptable for the free tier but not a hard billing
-control. Set `USAGE_LIMITS_ENABLED=false` only for local development.
+calling Gemini. The guard uses fixed hour/day windows aligned to the Unix
+epoch and is cleared by a restart, which is acceptable for the free tier but
+not a hard billing control. Set `USAGE_LIMITS_ENABLED=false` only for local
+development.
 
 The troubleshooting buttons are hidden by default because each click makes a
 real Gemini request and can drain quota. Set `ENABLE_DIAGNOSTICS=true` on a

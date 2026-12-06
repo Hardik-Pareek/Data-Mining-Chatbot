@@ -9,6 +9,9 @@ counted against two ceilings:
 Cache hits and greetings never reach this module, so they cost nothing. A
 denied request does not increment the counters; it returns a decision the
 assistant turns into a notes-only answer.
+
+Windows are fixed and aligned to the Unix epoch, not sliding, so a budget
+resets at the next hour or day boundary.
 """
 
 from __future__ import annotations
