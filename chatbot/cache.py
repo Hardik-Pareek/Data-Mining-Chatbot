@@ -10,6 +10,8 @@ T = TypeVar("T")
 
 
 class AnswerCache(Generic[T]):
+    """Bounded LRU cache that is safe to share between threads."""
+
     def __init__(self, max_size: int = 200):
         if max_size < 1:
             raise ValueError("max_size must be at least 1")
