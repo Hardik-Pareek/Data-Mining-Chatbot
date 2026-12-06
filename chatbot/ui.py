@@ -169,19 +169,6 @@ html {
     margin-top: 4px;
 }
 
-#download-guide {
-    max-width: 420px !important;
-    min-height: 44px !important;
-    margin: 2px auto 0 !important;
-}
-
-#download-guide-note {
-    text-align: center;
-    color: var(--body-text-color-subdued);
-    font-size: 12px;
-    margin: 2px 0 10px;
-}
-
 .footer {
     text-align: center;
     color: var(--body-text-color-subdued);
@@ -284,13 +271,6 @@ def _chatbot_component_kwargs() -> dict[str, object]:
     if GRADIO_MAJOR >= 6:
         return {}
     return {"type": "messages"}
-
-
-def study_guide_path() -> Path | None:
-    """Return the generated study guide PDF when it is deployed with the app."""
-
-    candidate = config.PDF_DIR / config.STUDY_GUIDE_FILE
-    return candidate if candidate.is_file() else None
 
 
 def respond(
@@ -443,21 +423,6 @@ def build_app(assistant: StudyAssistant):
         </div>
         """
         )
-
-        guide_path = study_guide_path()
-        if guide_path is not None:
-            gr.DownloadButton(
-                "📘 Download the 78-page study guide (PDF)",
-                value=str(guide_path),
-                variant="secondary",
-                size="sm",
-                elem_id="download-guide",
-            )
-            gr.HTML(
-                '<div id="download-guide-note">'
-                "Every module, formula, worked numerical, exam answer, 30-day plan and mock paper in one PDF."
-                "</div>"
-            )
 
         mode = gr.Dropdown(
             choices=list(config.STUDY_MODES),

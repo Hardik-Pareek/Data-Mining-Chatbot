@@ -34,7 +34,7 @@ The result is a small, deployable RAG (retrieval-augmented generation) applicati
 | Feature | What it does |
 |---|---|
 | **PDF-grounded answers** | Retrieves the best note passages with BM25 before calling Gemini. |
-| **Downloadable study guide** | Ships a 78-page course guide (every module, formula, numerical, answer bank, 30-day plan and mock paper) with bookmarks and a one-click download button. |
+| **Study guide included** | Ships a 78-page course guide (every module, formula, numerical, answer bank, 30-day plan and mock paper) with bookmarks; download it from the Netlify page. |
 | **Any subject** | `ASSISTANT_SUBJECT`, `ASSISTANT_AUDIENCE`, and `PDF_DIR` make the app reusable beyond Data Mining. |
 | **Upload a PDF in the chat** | Visitors can add a PDF for their own session; it is indexed in memory, never committed to the repo. |
 | **Seven study modes** | Exam Answer, Explain Topic, Numerical, Comparison, Quiz, Quick Revision, and Web Answer. |
@@ -159,7 +159,7 @@ Copy `.env.example` to `.env` for reference, but the app reads real environment 
 
 Put readable (selectable-text) PDFs in `knowledge_base/`. The app indexes every `*.pdf` at startup. You can also use the **Add your own PDF notes** control in the UI for a session-only upload.
 
-The repository already includes `knowledge_base/Data_Mining_Complete_Study_Guide.pdf`, a 78-page guide covering Modules I–V, the Weka lab, formulas, worked numericals, an exam answer bank, a 30-day study plan and a full mock paper with marking scheme. It has a clickable contents page and PDF bookmarks for every part and section, is indexed like any other note, and the UI shows a **Download the 78-page study guide** button whenever the file is present.
+The repository already includes `knowledge_base/Data_Mining_Complete_Study_Guide.pdf`, a 78-page guide covering Modules I–V, the Weka lab, formulas, worked numericals, an exam answer bank, a 30-day study plan and a full mock paper with marking scheme. It has a clickable contents page and PDF bookmarks for every part and section, is indexed like any other note, and the Netlify landing page offers a direct PDF download.
 
 ### 5. Run
 
@@ -182,7 +182,6 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name. |
 | `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort for Gemini 3 models (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
 | `PDF_DIR` | `./knowledge_base` | Folder containing startup PDFs. |
-| `STUDY_GUIDE_FILE` | `Data_Mining_Complete_Study_Guide.pdf` | PDF inside `PDF_DIR` served by the download button. |
 | `OWNER_NAME` | `Hardik` | Name shown in the UI. |
 | `ASSISTANT_SUBJECT` | `Data Mining` | Subject used in the brand, greeting, and prompt. |
 | `ASSISTANT_AUDIENCE` | `an MBA student` | Audience described in the system prompt. |

@@ -1,9 +1,6 @@
-"""Tests for streamed chat updates and study-guide discovery."""
+"""Tests for streamed chat updates and response errors."""
 
-from pathlib import Path
-
-from chatbot import config
-from chatbot.ui import respond, study_guide_path
+from chatbot.ui import respond
 
 
 class StubAssistant:
@@ -100,17 +97,3 @@ def test_respond_turns_an_unexpected_error_into_a_reply():
     assert len(results) == 2
     assert results[-1][0][-1]["role"] == "assistant"
     assert "couldn't process that request" in results[-1][0][-1]["content"]
-
-
-def test_study_guide_path_returns_the_pdf_when_present(tmp_path, monkeypatch):
-    guide = tmp_path / config.STUDY_GUIDE_FILE
-    guide.write_bytes(b"%PDF-1.4 test")
-    monkeypatch.setattr(config, "PDF_DIR", tmp_path)
-
-    assert study_guide_path() == guide
-
-
-def test_study_guide_path_is_none_when_the_pdf_is_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "PDF_DIR", Path(tmp_path))
-
-    assert study_guide_path() is None

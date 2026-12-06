@@ -13,7 +13,7 @@ landing page that embeds the backend in an iframe.
 - Gemini responses, Google Search in Web Answer mode, conversation history, and
   answer cache
 - Image upload and image understanding
-- The 78-page study guide download button
+- The 78-page study guide, downloadable from the Netlify page
 - The orange/light Gradio interface
 
 ## 1. Prepare the repository
@@ -86,7 +86,7 @@ A cold Render instance can take about a minute to wake up.
 - Test each of the seven modes.
 - Upload a JPG/PNG containing a question and ask the chatbot to solve it.
 - Ask a question covered by the PDFs to verify retrieval.
-- Open the study guide download button and confirm the PDF downloads.
+- Open the study guide link on the Netlify page and confirm the PDF downloads.
 - Upload a PDF in the UI and ask a question that only appears in it.
 - Test Web Answer separately; Google Search availability depends on the Gemini
   model/API access and quota.
