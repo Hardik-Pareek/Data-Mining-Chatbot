@@ -7,7 +7,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Gradio](https://img.shields.io/badge/Gradio-5%20%7C%206-FF7C00?style=for-the-badge&logo=gradio&logoColor=white)](https://www.gradio.app/)
 [![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
-[![License](https://img.shields.io/badge/Use-Educational-6b7280?style=for-the-badge)](#license)
+[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
 **Live chatbot:** <https://data-mining-chatbot.netlify.app><br>
 **Repository:** <https://github.com/Hardik-Pareek/Data-Mining-Chatbot><br>
@@ -364,4 +364,6 @@ GitHub: [@Hardik-Pareek](https://github.com/Hardik-Pareek)
 
 ## License
 
-This project is shared for educational use. The code is free to learn from; the course PDFs, notes, and branding belong to their respective owners. Add a formal license (for example MIT) if you plan to distribute the project more broadly.
+The source code in this repository is released under the [MIT License](LICENSE).
+
+The course study guide and any third-party notes in `knowledge_base/` are **not** covered by the MIT license. They remain the property of their respective owners and are included for educational use only.
