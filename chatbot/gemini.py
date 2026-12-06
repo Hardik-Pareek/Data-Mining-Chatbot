@@ -1,4 +1,4 @@
-"""Gemini client management with key rotation, cooldowns, and web fallback."""
+"""Gemini client pool with key rotation, quota cooldowns, and web fallback."""
 
 from __future__ import annotations
 
@@ -208,7 +208,7 @@ def _safe_detail(exc: Exception, limit: int = 300) -> str:
 
 
 class GeminiClientPool:
-    """Thread-safe round-robin pool of Gemini clients."""
+    """Thread-safe round-robin pool with per-key cooldowns and a circuit breaker."""
 
     def __init__(
         self,
