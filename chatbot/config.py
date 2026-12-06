@@ -1,7 +1,9 @@
 """Application configuration loaded from environment variables.
 
-Every tunable value lives here so the rest of the code never reads ``os.environ``
-directly. Invalid values fail fast with a message naming the variable.
+Tunable application settings live here so feature modules do not read
+``os.environ`` directly. Numeric values fail fast with a message naming the
+variable; boolean values accept ``1/true/yes/on`` and treat anything else as
+false.
 """
 
 from __future__ import annotations
@@ -46,6 +48,8 @@ def _env_float(name: str, default: float, *, minimum: float | None = None) -> fl
 
 
 def _env_bool(name: str, default: bool) -> bool:
+    """Treat 1/true/yes/on as true; any other non-empty value is false."""
+
     raw = os.getenv(name)
     if raw is None:
         return default

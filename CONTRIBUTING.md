@@ -42,12 +42,14 @@ variable holds.
 |---|---|---|
 | `chatbot/config.py` | Environment variables and defaults | Import Gradio, Gemini, or PDF code |
 | `chatbot/knowledge.py` | PDF parsing, chunking, BM25, upload validation | Call Gemini or render UI |
-| `chatbot/gemini.py` | Gemini clients, key rotation, web fallback | Parse PDFs or touch Gradio |
+| `chatbot/gemini.py` | Gemini clients, key loading, key rotation, web fallback | Parse PDFs or touch Gradio |
 | `chatbot/cache.py` | Thread-safe LRU cache | Know about prompts or PDFs |
 | `chatbot/assistant.py` | Orchestration: retrieval + prompt + cache | Read environment variables directly |
 | `chatbot/ui.py` | Gradio components and event handlers | Contain business logic |
 
-Read environment variables **only** in `config.py`. Read secrets nowhere else.
+Read application settings **only** in `config.py`. The Gemini key loader in
+`gemini.py` is the single exception: it reads API keys from the environment and
+never exposes them as configuration values.
 
 ## 4. Function and type rules
 
