@@ -1,3 +1,5 @@
+"""Tests for streamed chat updates and study-guide discovery."""
+
 from pathlib import Path
 
 from chatbot import config

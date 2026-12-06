@@ -1,3 +1,5 @@
+"""Tests for Gemini key rotation, quota classification, and web fallback."""
+
 import threading
 import time
 

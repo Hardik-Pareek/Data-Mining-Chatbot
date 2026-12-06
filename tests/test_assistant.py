@@ -1,3 +1,5 @@
+"""Tests for grounded answers, history handling, and failure fallbacks."""
+
 from chatbot import config
 from chatbot.assistant import (
     GENERIC_ERROR_REPLY,

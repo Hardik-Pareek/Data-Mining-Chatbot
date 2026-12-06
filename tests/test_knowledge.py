@@ -1,3 +1,5 @@
+"""Tests for PDF cleaning, chunking, and BM25 retrieval."""
+
 from chatbot.knowledge import (
     NO_MATCH_MESSAGE,
     NO_NOTES_MESSAGE,

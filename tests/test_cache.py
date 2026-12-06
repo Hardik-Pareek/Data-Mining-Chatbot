@@ -1,3 +1,5 @@
+"""Tests for answer-cache lookup, eviction, and size validation."""
+
 from chatbot.cache import AnswerCache
 
 

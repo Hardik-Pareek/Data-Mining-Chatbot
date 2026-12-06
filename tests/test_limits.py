@@ -1,3 +1,5 @@
+"""Tests for per-session and shared usage budget windows."""
+
 from chatbot.limits import DAY_SECONDS, HOUR_SECONDS, UsageGuard
 
 BASE = 1_000_000.0
