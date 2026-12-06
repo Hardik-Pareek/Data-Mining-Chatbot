@@ -4,7 +4,8 @@ services:
     runtime: python
     plan: free
     # Gemini rejects requests from some data-center egress regions. Oregon /
-    # US West is a known-good region for this service.
+    # US West is a known-good region for this service. Render cannot change a
+    # service's region after creation.
     region: oregon
     buildCommand: pip install -r requirements.txt
     startCommand: python app.py
