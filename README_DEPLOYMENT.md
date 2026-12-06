@@ -101,9 +101,9 @@ A cold Render instance can take about a minute to wake up.
 - The free instance has 512 MB RAM and 0.1 CPU. Uploads are capped at 8 MB /
   150 pages, only two uploaded indexes are retained, and the queue runs one
   generation at a time so a large PDF cannot exhaust the container.
-- AI answers use a per-session and shared daily budget so a public URL cannot
-  drain the Gemini key. Restarting the service resets those counters; this is a
-  usage guard, not a billing control.
+- AI answers use per-session and shared hourly/daily budgets so a public URL
+  cannot drain the Gemini key. Restarting the service resets those counters;
+  this is a usage guard, not a billing control.
 - Netlify is only the static landing page; Python, Gemini calls, PDF retrieval,
   and image processing run on Render.
 
