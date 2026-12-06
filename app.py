@@ -1,6 +1,7 @@
 """Entry point for the PDF-grounded study assistant.
 
-Render/Netlify start command: ``python app.py``.
+Render starts the backend with ``python app.py``. Netlify serves the static
+landing page and embeds that backend in an iframe.
 All application logic lives in the ``chatbot`` package so this file stays a
 small, predictable composition root.
 """
