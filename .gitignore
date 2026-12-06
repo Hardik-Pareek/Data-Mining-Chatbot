@@ -17,6 +17,7 @@ venv/
 .ruff_cache/
 .mypy_cache/
 .gradio/
+.netlify/
 .coverage
 coverage.xml
 htmlcov/
