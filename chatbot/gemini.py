@@ -113,8 +113,8 @@ class GenerationDiagnostic:
 
 LOCATION_HINT = (
     "Google is blocking this server's datacenter location. Move the backend to a "
-    "supported region (for example Render Oregon / US West), or run it on your "
-    "phone in a supported country. Changing the API key will not fix this."
+    "supported region (for example Render Oregon / US West). Changing the API key "
+    "will not fix this."
 )
 
 

@@ -16,11 +16,18 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.gradio/
 .coverage
+coverage.xml
 htmlcov/
+
+# Editors
+.idea/
+.vscode/
 
 # Logs and OS files
 *.log
+*.cpuprofile
 .DS_Store
 Thumbs.db
 

@@ -13,6 +13,7 @@ landing page that embeds the backend in an iframe.
 - Gemini responses, Google Search in Web Answer mode, conversation history, and
   answer cache
 - Image upload and image understanding
+- The 78-page study guide download button
 - The orange/light Gradio interface
 
 ## 1. Prepare the repository
@@ -32,11 +33,11 @@ landing page that embeds the backend in an iframe.
 4. Build command: `pip install -r requirements.txt`.
 5. Start command: `python app.py`.
 6. Choose the **Free** instance.
-7. Choose the **Oregon (US West)** region. Gemini rejected this deployment's
-   Singapore data-center egress with `400 FAILED_PRECONDITION: User location is
-   not supported for the API use`, even though Singapore is on Google's published
-   list. A service's region cannot be changed after creation, so create a new
-   Oregon service if the old one fails the **Check note answering** diagnostic.
+7. Choose the **Oregon (US West)** region. Gemini may reject other data-center
+   egress locations with `400 FAILED_PRECONDITION: User location is not supported
+   for the API use`, even when the country is on Google's published list. A
+   service's region cannot be changed after creation, so create a new Oregon
+   service if the old one fails the **Check note answering** diagnostic.
 8. In **Environment**, add one of:
    - `GEMINI_API_KEY`, or
    - `GEMINI_KEY_1` … `GEMINI_KEY_9` for a key pool.
@@ -61,8 +62,8 @@ landing page that embeds the backend in an iframe.
    | `GRADIO_USERNAME` / `GRADIO_PASSWORD` | — | Set both to password-protect the app. |
    | `LOG_LEVEL` | `INFO` | Use `DEBUG` while troubleshooting. |
 
-9. Deploy. Copy the service URL, for example
-   `https://your-service.onrender.com`.
+10. Deploy. Copy the service URL, for example
+    `https://your-service.onrender.com`.
 
 `render.yaml` is included as a reference; the dashboard flow above is the
 simplest beginner route.
@@ -85,6 +86,7 @@ A cold Render instance can take about a minute to wake up.
 - Test each of the seven modes.
 - Upload a JPG/PNG containing a question and ask the chatbot to solve it.
 - Ask a question covered by the PDFs to verify retrieval.
+- Open the study guide download button and confirm the PDF downloads.
 - Upload a PDF in the UI and ask a question that only appears in it.
 - Test Web Answer separately; Google Search availability depends on the Gemini
   model/API access and quota.

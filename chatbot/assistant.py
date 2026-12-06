@@ -50,8 +50,8 @@ GENERIC_ERROR_REPLY = (
 LOCATION_REPLY = (
     "Google's Gemini API rejected this server because its location is not "
     "supported. Move the backend to a supported region (for example Render "
-    "Oregon / US West), or run it on your phone, then try again. Changing the "
-    "API key will not fix a location restriction."
+    "Oregon / US West), then try again. Changing the API key will not fix a "
+    "location restriction."
 )
 
 GREETINGS = frozenset(
@@ -197,8 +197,10 @@ class StudyAssistant:
 
         lines: list[str] = []
         last_user = ""
+        recent = list(history or [])
+        recent = recent[-config.HISTORY_TURNS :] if config.HISTORY_TURNS > 0 else []
 
-        for item in (history or [])[-config.HISTORY_TURNS :]:
+        for item in recent:
             if isinstance(item, dict):
                 role = str(item.get("role", ""))
                 content = item.get("content", "")

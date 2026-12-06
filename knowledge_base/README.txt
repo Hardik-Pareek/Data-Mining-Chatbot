@@ -1,6 +1,13 @@
-Place your permitted course PDF notes in this folder before deploying.
-The app automatically indexes all *.pdf files at startup.
-Data_Mining_Complete_Study_Guide.pdf is generated from the course profile and
-powers the "Download the 78-page study guide" button in the app.
-Do not upload copyrighted or private course material publicly without permission.
-If you do not add PDFs, the chatbot still starts, but answers without course-note retrieval.
+The app indexes every *.pdf in this folder at startup.
+
+Data_Mining_Complete_Study_Guide.pdf is the bundled 78-page course guide. It
+covers Modules I-V, the Weka lab, formulas, worked numericals, an exam answer
+bank, a 30-day study plan and a mock paper. It also powers the "Download the
+78-page study guide" button in the app.
+
+To use your own notes, add selectable-text PDFs here (or upload one in the chat
+for a session-only index). Scanned PDFs need OCR first. Do not publish
+copyrighted or private course material without permission.
+
+If this folder has no readable PDFs, the chatbot still starts, but answers
+without course-note retrieval.

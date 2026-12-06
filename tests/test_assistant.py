@@ -1,3 +1,4 @@
+from chatbot import config
 from chatbot.assistant import (
     GENERIC_ERROR_REPLY,
     LOCATION_REPLY,
@@ -85,6 +86,19 @@ def test_answer_is_cached_for_the_same_question_and_history():
     second = assistant.ask("What is market basket analysis?")
     assert first == second == "Stub answer"
     assert pool.calls == 1
+
+
+def test_zero_history_turns_disables_history(monkeypatch):
+    monkeypatch.setattr(config, "HISTORY_TURNS", 0)
+    previous, last_user = StudyAssistant._read_history(
+        [
+            {"role": "user", "content": "Earlier question"},
+            {"role": "assistant", "content": "Earlier answer"},
+        ]
+    )
+
+    assert previous == "No previous conversation."
+    assert last_user == ""
 
 
 def test_unknown_mode_falls_back_to_default():

@@ -1,16 +1,17 @@
 # 📚 Data Mining AI Chatbot
 
-> A PDF-grounded study assistant that answers questions from your own course notes — with citations hidden, examples included, and optional live web search.
+> A PDF-grounded study assistant built for the Data Mining course (MBA Business Analytics, Semester III) — and reusable for any course notes. Answers cite nothing inline, include worked examples, and can use live web search when asked.
 
 [![Live App](https://img.shields.io/badge/Live%20App-data--mining--chatbot.netlify.app-f97316?style=for-the-badge&logo=netlify&logoColor=white)](https://data-mining-chatbot.netlify.app)
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![CI](https://github.com/Hardik-Pareek/Data-Mining-Chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/Hardik-Pareek/Data-Mining-Chatbot/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Gradio](https://img.shields.io/badge/Gradio-5%20%7C%206-FF7C00?style=for-the-badge&logo=gradio&logoColor=white)](https://www.gradio.app/)
 [![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
 [![License](https://img.shields.io/badge/Use-Educational-6b7280?style=for-the-badge)](#license)
 
 **Live chatbot:** <https://data-mining-chatbot.netlify.app><br>
 **Repository:** <https://github.com/Hardik-Pareek/Data-Mining-Chatbot><br>
-**Notebook:** [Data_Mining_Chatbot.ipynb](Data_Mining_Chatbot.ipynb) · [Open in Colab](https://colab.research.google.com/github/Hardik-Pareek/Data-Mining-Chatbot/blob/main/Data_Mining_Chatbot.ipynb)
+**Stack:** Python · Gradio · Google Gemini · BM25 retrieval · pypdf
 
 ---
 
@@ -24,7 +25,7 @@ The default subject is **Data Mining**, but the app is deliberately subject-agno
 - point `PDF_DIR` at another notes folder;
 - or let a visitor upload their own PDF directly in the UI.
 
-The result is a small, deployable RAG (retrieval-augmented generation) application that runs locally, on Render, and inside the original Colab notebook.
+The result is a small, deployable RAG (retrieval-augmented generation) application that runs locally or on Render.
 
 ---
 
@@ -96,12 +97,10 @@ Data-Mining-Chatbot/
 │   └── ui.py                   # Gradio layout and event handlers
 ├── knowledge_base/             # Course PDFs indexed at startup
 │   ├── Data_Mining_Complete_Study_Guide.pdf
-│   ├── data_mining_notes.pdf
-│   ├── data_mining_Notes (1).pdf
 │   └── README.txt
-├── netlify/index.html          # Public landing page with loading screen
-├── docs/PHONE_ALWAYS_ON.md     # Phone, PC, tunnel, and Render always-on guide
-├── scripts/                    # Termux, ADB, and boot helpers
+├── netlify/                    # Public landing page + direct PDF download
+│   ├── index.html
+│   └── Data_Mining_Complete_Study_Guide.pdf
 ├── tests/                      # Offline unit tests
 ├── .github/workflows/ci.yml    # Ruff + Pytest on every push
 ├── .env.example
@@ -110,11 +109,9 @@ Data-Mining-Chatbot/
 ├── requirements.txt
 ├── requirements-dev.txt
 ├── render.yaml
-├── Data_Mining_Chatbot.ipynb   # Original Colab version
 ├── README.md
-├── README_DEPLOYMENT.md
-├── CONTRIBUTING.md             # Coding and naming rules
-└── CODE_REVIEW_REPORT.md       # What changed and what remains
+├── README_DEPLOYMENT.md        # Render + Netlify walkthrough
+└── CONTRIBUTING.md             # Coding and naming rules
 ```
 
 ---
@@ -267,7 +264,7 @@ contain control characters.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `400 FAILED_PRECONDITION: User location is not supported for the API use` | Google rejects the **server's** egress location. This deployment egresses from **Singapore**, which is on Google's published list, so this is a data-center geolocation rejection (also reported by other developers). | Move the backend to a different hosting region, such as **Render Oregon (US West)**. An existing Render service cannot change region, so create a new Oregon service and update `CHATBOT_URL` in `netlify/index.html`. Changing the API key does not help. |
+| `400 FAILED_PRECONDITION: User location is not supported for the API use` | Google rejects the **server's** egress location. Some data-center regions are blocked even when the country appears on Google's published list. | Move the backend to a different hosting region, such as **Render Oregon (US West)**. An existing Render service cannot change region, so create a new Oregon service and update `CHATBOT_URL` in `netlify/index.html`. Changing the API key does not help. |
 | `All API keys are over their quota right now` | Every key returned HTTP 429. | Wait for the quota window to reset, add another `GEMINI_KEY_n`, or enable billing. |
 | `❌ Web search unavailable` | Google Search grounding is not enabled or has no quota. | Normal notes answers still work. Enable grounding/billing or use a key with Search quota. |
 | `Notes-only answer` | The model could not be reached, so the app copied the best PDF passages instead. | Read the troubleshooting check for the exact error; the app resumes AI answers automatically when the model is reachable. |
@@ -284,10 +281,9 @@ The public deployment uses a static Netlify landing page that embeds the Gradio 
 2. Runtime: **Python**.
 3. Build command: `pip install -r requirements.txt`.
 4. Start command: `python app.py`.
-5. Choose the **Oregon (US West)** region. Gemini rejected this deployment's
-   Singapore data-center egress with `400 FAILED_PRECONDITION: User location is
-   not supported for the API use`, despite Singapore being on Google's published
-   list. An existing service cannot change region.
+5. Choose the **Oregon (US West)** region. Gemini may reject other data-center
+   egress locations with `400 FAILED_PRECONDITION: User location is not supported
+   for the API use`. An existing service cannot change region.
 6. Add `GEMINI_API_KEY` (or `GEMINI_KEY_1` … `GEMINI_KEY_9`) under **Environment**.
 7. Deploy and copy the service URL, for example `https://your-service.onrender.com`.
 
@@ -306,22 +302,8 @@ The public deployment uses a static Netlify landing page that embeds the Gradio 
 - The Render filesystem is ephemeral. Startup PDFs should live in the repository (only if you have permission to publish them) or in persistent storage.
 - Netlify only serves the static page; all Python, Gemini, retrieval, and image work happens on Render.
 - Do not use uptime pings to bypass Render's free-tier sleep policy.
-- For a phone, PC, or tunnel setup, see [docs/PHONE_ALWAYS_ON.md](docs/PHONE_ALWAYS_ON.md). Running the backend on the phone in India is also a supported way to avoid the region restriction.
 
 More detail: [README_DEPLOYMENT.md](README_DEPLOYMENT.md).
-
----
-
-## Run the Original Colab Notebook
-
-`Data_Mining_Chatbot.ipynb` is the original single-notebook version. It connects to Google Drive, reads keys from Colab **Secrets**, and uses Gradio sharing.
-
-1. Open the notebook in Colab.
-2. Add `GEMINI_KEY_1` in **Secrets** and enable notebook access.
-3. Mount your own Drive and place the PDFs in `MyDrive/DataMiningChatbot/`.
-4. Run the cells in order.
-
-The deployed web app does **not** depend on Colab.
 
 ---
 
@@ -333,14 +315,14 @@ ruff check .
 pytest
 ```
 
-The coding rules — naming, module boundaries, error handling, and review checklist — are documented in [CONTRIBUTING.md](CONTRIBUTING.md). The refactor notes and remaining recommendations are in [CODE_REVIEW_REPORT.md](CODE_REVIEW_REPORT.md).
+The coding rules — naming, module boundaries, error handling, and review checklist — are documented in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
 ## Security and Privacy
 
-- Keys are read only from environment variables or Colab Secrets. They are never sent to the browser or written to disk.
-- Do not commit `.env`, logs, notebooks with secrets, or private course material.
+- Keys are read only from environment variables. They are never sent to the browser or written to disk.
+- Do not commit `.env`, logs, files with secrets, or private course material.
 - The public URL can be opened by anyone. Set `GRADIO_USERNAME` and `GRADIO_PASSWORD` for a private deployment.
 - Uploaded PDFs are stored in the OS temporary directory for the process lifetime only.
 - Visitor prompts and uploaded files are processed by Google Gemini according to Google's terms and quotas.
@@ -364,9 +346,8 @@ The coding rules — naming, module boundaries, error handling, and review check
 - [ ] Add OCR for scanned PDFs (for example, `pytesseract` or a managed OCR service).
 - [ ] Add hybrid retrieval (BM25 + embeddings) and a small evaluation set.
 - [ ] Add streaming responses for faster perceived answers.
-- [ ] Add per-session rate limiting and upload quotas.
 - [ ] Add structured answer feedback (helpful / not helpful).
-- [ ] Add Docker support and a CI workflow for Ruff + Pytest.
+- [ ] Add Docker support for self-hosting.
 - [ ] Add more study modes and export-to-PDF revision sheets.
 
 ---
