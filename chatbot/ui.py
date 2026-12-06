@@ -447,7 +447,7 @@ def build_app(assistant: StudyAssistant):
         guide_path = study_guide_path()
         if guide_path is not None:
             gr.DownloadButton(
-                "📘 Download the complete study guide (PDF)",
+                "📘 Download the 78-page study guide (PDF)",
                 value=str(guide_path),
                 variant="secondary",
                 size="sm",
@@ -455,7 +455,7 @@ def build_app(assistant: StudyAssistant):
             )
             gr.HTML(
                 '<div id="download-guide-note">'
-                "Every module, formula, worked numerical and exam answer in one PDF."
+                "Every module, formula, worked numerical, exam answer, 30-day plan and mock paper in one PDF."
                 "</div>"
             )
 

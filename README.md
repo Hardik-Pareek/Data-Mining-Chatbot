@@ -33,7 +33,7 @@ The result is a small, deployable RAG (retrieval-augmented generation) applicati
 | Feature | What it does |
 |---|---|
 | **PDF-grounded answers** | Retrieves the best note passages with BM25 before calling Gemini. |
-| **Downloadable study guide** | Ships a 72-page course guide (every module, formula, numerical and answer bank) and serves it with a one-click download button. |
+| **Downloadable study guide** | Ships a 78-page course guide (every module, formula, numerical, answer bank, 30-day plan and mock paper) with bookmarks and a one-click download button. |
 | **Any subject** | `ASSISTANT_SUBJECT`, `ASSISTANT_AUDIENCE`, and `PDF_DIR` make the app reusable beyond Data Mining. |
 | **Upload a PDF in the chat** | Visitors can add a PDF for their own session; it is indexed in memory, never committed to the repo. |
 | **Seven study modes** | Exam Answer, Explain Topic, Numerical, Comparison, Quiz, Quick Revision, and Web Answer. |
@@ -162,7 +162,7 @@ Copy `.env.example` to `.env` for reference, but the app reads real environment 
 
 Put readable (selectable-text) PDFs in `knowledge_base/`. The app indexes every `*.pdf` at startup. You can also use the **Add your own PDF notes** control in the UI for a session-only upload.
 
-The repository already includes `knowledge_base/Data_Mining_Complete_Study_Guide.pdf`, a 72-page guide covering Modules I–V, the Weka lab, formulas, worked numericals and an exam answer bank. It is indexed like any other note and the UI shows a **Download the complete study guide** button whenever the file is present.
+The repository already includes `knowledge_base/Data_Mining_Complete_Study_Guide.pdf`, a 78-page guide covering Modules I–V, the Weka lab, formulas, worked numericals, an exam answer bank, a 30-day study plan and a full mock paper with marking scheme. It has a clickable contents page and PDF bookmarks for every part and section, is indexed like any other note, and the UI shows a **Download the 78-page study guide** button whenever the file is present.
 
 ### 5. Run
 
