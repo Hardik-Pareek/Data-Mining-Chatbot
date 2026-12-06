@@ -1,4 +1,4 @@
-"""High-level study assistant: retrieval + Gemini + caching."""
+"""Study assistant orchestration: retrieval, generation, caching, limits, and uploads."""
 
 from __future__ import annotations
 
