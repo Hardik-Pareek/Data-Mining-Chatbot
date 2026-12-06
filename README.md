@@ -325,7 +325,7 @@ The coding rules — naming, module boundaries, error handling, and review check
 - Keys are read only from environment variables. They are never sent to the browser or written to disk.
 - Do not commit `.env`, logs, files with secrets, or private course material.
 - The public URL can be opened by anyone. Set `GRADIO_USERNAME` and `GRADIO_PASSWORD` for a private deployment.
-- Uploaded PDFs are stored in the OS temporary directory for the process lifetime only.
+- Uploaded PDFs are copied to the OS temporary directory and deleted when the chat is cleared or the upload is evicted.
 - Visitor prompts and uploaded files are processed by Google Gemini according to Google's terms and quotas.
 - Do not enter confidential information into a public deployment.
 

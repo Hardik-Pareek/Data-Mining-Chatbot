@@ -400,7 +400,7 @@ def add_pdf(
 
 
 def clear_chat(assistant: StudyAssistant | None = None) -> tuple[list[object], str, None]:
-    """Reset the conversation and free any visitor PDFs held in memory."""
+    """Reset the conversation, then free visitor PDFs and their temp files."""
 
     if assistant is not None:
         assistant.clear_uploaded_pdfs()

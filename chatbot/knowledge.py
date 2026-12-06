@@ -397,8 +397,9 @@ def _safe_file_name(name: str) -> str:
 def ingest_uploaded_pdf(source_path: str | Path) -> UploadedPdf:
     """Validate, copy, and index a visitor-uploaded PDF.
 
-    Uploads are stored in the OS temporary directory for the lifetime of the
-    process. They are never written into the repository.
+    Uploads are copied to the OS temporary directory and removed when the chat
+    is cleared or the index is evicted. They are never written into the
+    repository.
     """
 
     source = Path(source_path)
