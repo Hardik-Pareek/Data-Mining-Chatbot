@@ -1,4 +1,5 @@
-The app indexes every *.pdf in this folder at startup.
+The app indexes every *.pdf in this folder at startup. Other files, including
+this README, are ignored.
 
 Data_Mining_Complete_Study_Guide.pdf is the bundled 78-page course guide. It
 covers Modules I-V, the Weka lab, formulas, worked numericals, an exam answer
