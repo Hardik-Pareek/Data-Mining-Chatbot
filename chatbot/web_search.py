@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 SERPSTACK_ENDPOINT = "https://api.serpstack.com/search"
 SERPSTACK_CONFIG_HINT = (
-    "Add `Serpstack` (or `SERPSTACK_API_KEY`) to Render Environment and restart "
-    "the service."
+    "Add `Serpstack` (or `SERPSTACK_API_KEY`, `APILAYER_ACCESS_KEY`, "
+    "`APILAYER_API_KEY`) to Render Environment and restart the service."
 )
 
 

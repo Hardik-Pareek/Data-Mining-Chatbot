@@ -185,7 +185,7 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `GEMINI_KEY_1` … `GEMINI_KEY_9` | — | Optional key pool; takes priority over `GEMINI_API_KEY`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name. |
 | `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort for Gemini 3 models (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
-| `Serpstack` | — | Serpstack access key for real Google results in Web Answer mode. `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, and `APILAYER_API_KEY` also work. |
+| `Serpstack` | — | Serpstack access key for real Google results in Web Answer mode. `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, `APILAYER_ACCESS_KEY`, and `APILAYER_API_KEY` also work. One collective APILayer key works for every enabled product; each product keeps its own quota. |
 | `WEB_SEARCH_TIMEOUT_SECONDS` | `8` | Timeout for one Serpstack request. |
 | `WEB_SEARCH_MAX_RESULTS` | `5` | Number of live results passed to Gemini. |
 | `PDF_DIR` | `./knowledge_base` | Folder containing startup PDFs. |

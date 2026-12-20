@@ -43,7 +43,9 @@ landing page that embeds the backend in an iframe.
    - `GEMINI_KEY_1` … `GEMINI_KEY_9` for a key pool.
 9. Add `Serpstack` with your Serpstack access key. Web Answer uses it first, so
    live Google results work without Google Search grounding quota. The names
-   `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, and `APILAYER_API_KEY` also work.
+   `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, `APILAYER_ACCESS_KEY`, and
+   `APILAYER_API_KEY` also work. APILayer uses one collective key for all enabled
+   products; use one variable only and remember each product has its own quota.
 10. Optional environment variables:
 
    | Variable | Default | Notes |

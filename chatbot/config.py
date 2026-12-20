@@ -105,10 +105,13 @@ DAILY_COOLDOWN_SECONDS = _env_int("DAILY_COOLDOWN_SECONDS", 3600, minimum=60)
 # ---------------------------------------------------------------------------
 # ``Serpstack`` is the name used in the current Render dashboard. The standard
 # variants are accepted too, so a redeploy is not needed just to rename it.
+# APILayer uses one access key for every enabled product; both common names for
+# that shared key are supported for users with a collective APILayer account.
 SERPSTACK_KEY_NAMES = (
     "Serpstack",
     "SERPSTACK_API_KEY",
     "SERPSTACK_ACCESS_KEY",
+    "APILAYER_ACCESS_KEY",
     "APILAYER_API_KEY",
 )
 

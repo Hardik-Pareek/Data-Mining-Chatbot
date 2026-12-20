@@ -4,6 +4,7 @@ import urllib.error
 
 import pytest
 
+from chatbot import config
 from chatbot.web_search import (
     SerpstackSearch,
     WebSearchError,
@@ -71,6 +72,18 @@ def test_missing_key_is_a_configuration_error():
 
     assert caught.value.category == "configuration"
     assert "Serpstack" in str(caught.value)
+
+
+def test_one_collective_apilayer_key_is_accepted():
+    expected = {
+        "Serpstack",
+        "SERPSTACK_API_KEY",
+        "SERPSTACK_ACCESS_KEY",
+        "APILAYER_ACCESS_KEY",
+        "APILAYER_API_KEY",
+    }
+
+    assert expected.issubset(set(config.SERPSTACK_KEY_NAMES))
 
 
 def test_search_sends_key_and_query_to_serpstack(monkeypatch):
