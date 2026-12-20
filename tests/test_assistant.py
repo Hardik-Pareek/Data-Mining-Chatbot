@@ -246,6 +246,34 @@ def test_serpstack_failure_is_reported_when_the_gemini_backup_also_fails():
     assert pool.use_web_flags == [True]
 
 
+def test_failed_web_answer_does_not_claim_it_used_web_results():
+    error = WebSearchError(
+        "Serpstack rejected the search request (invalid_access_key)",
+        category="configuration",
+        code=401,
+    )
+    fallback = GeneratedAnswer(
+        text=(
+            "Based on current web results, Weka is a data-mining suite.\n\n"
+            "*(Note: The version detail comes from current web results.)*"
+        ),
+        web_requested=True,
+        web_failure="the Gemini web-search quota for this API key is used up",
+        web_error_code=429,
+    )
+    assistant, _pool = _assistant(
+        StubClientPool(fallback), StubWebSearch(error=error)
+    )
+
+    answer = assistant.ask(
+        "What is data mining?", mode="Web Answer (Internet)"
+    )
+
+    assert answer.startswith("> 🌐 **Web search unavailable**")
+    assert "current web results" not in answer
+    assert "Weka is a data-mining suite" in answer
+
+
 def test_check_web_search_reports_serpstack_before_the_gemini_backup():
     outcome = WebSearchOutcome(
         results=(

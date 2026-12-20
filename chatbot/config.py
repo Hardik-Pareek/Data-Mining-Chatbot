@@ -255,10 +255,12 @@ only when they make the answer easier to study.
 
 
 WEB_MODE_PROMPT = (
-    "\n\nWEB MODE: You may use Google Search for current facts, tools, datasets, "
-    "news, and real-world examples. Prefer the notes for core definitions. Say "
-    "clearly when something comes from the web rather than the notes. In this "
-    "mode you may mention website names."
+    "\n\nWEB MODE: Use web results only when the app says a web search succeeded. "
+    "If web search is unavailable, do not claim that any fact comes from current "
+    "web results; answer only from the course notes and label general knowledge "
+    "clearly. Prefer the notes for core definitions. Say clearly when something "
+    "comes from the web rather than the notes. In this mode you may mention "
+    "website names."
 )
 
 SERPSTACK_MODE_PROMPT = (

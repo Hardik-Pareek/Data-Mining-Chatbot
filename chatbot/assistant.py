@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 import urllib.request
@@ -301,6 +302,22 @@ Instructions:
         )
 
     @staticmethod
+    def _remove_false_web_claims(text: str) -> str:
+        """Remove wording that implies a failed web search was actually used."""
+
+        cleaned = re.sub(
+            r"(?im)^\*\(?Note:[^\n]*current web results[^\n]*\)?\*\s*$",
+            "",
+            text,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(?:based on|according to|from) current web results,?\s*",
+            "",
+            cleaned,
+        )
+        return cleaned.strip()
+
+    @staticmethod
     def _looks_like_table_of_contents(text: str) -> bool:
         """Detect dot-leader/index pages that make poor fallback answers."""
 
@@ -499,7 +516,10 @@ Instructions:
                         or "the search request failed",
                     )
 
-            rendered = self._with_web_notice(answer.text, answer)
+            answer_text = answer.text
+            if mode == config.WEB_MODE and not answer.web_used:
+                answer_text = self._remove_false_web_claims(answer_text)
+            rendered = self._with_web_notice(answer_text, answer)
 
             if cache_key and (mode != config.WEB_MODE or answer.web_used):
                 # Never cache a web answer that silently fell back to the notes.

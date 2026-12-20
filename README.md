@@ -258,8 +258,10 @@ grounding quota when Serpstack works. If Serpstack is missing, out of quota, or
 temporarily down, the app tries Gemini Google Search next. If both fail, it still
 answers from your notes and adds a short banner with the reason. With
 `ENABLE_DIAGNOSTICS=true`, open **⚙️ Troubleshooting → Check web search** to test
-both sources and see the exact Serpstack or Gemini error. The free Serpstack plan
-is limited (currently about 100 searches/month), so use Web Answer deliberately.
+both sources and see the exact Serpstack or Gemini error. The app tries the
+APILayer gateway first (correct for one collective key) and the legacy Serpstack
+host only as a fallback for older keys. The free Serpstack plan is limited
+(currently about 100 searches/month), so use Web Answer deliberately.
 
 If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
 a network error), the assistant still returns the best matching PDF passages as a
@@ -276,7 +278,7 @@ contain control characters.
 | `All API keys are over their quota right now` | Every key returned HTTP 429. | Wait for the quota window to reset, add another `GEMINI_KEY_n`, or enable billing. |
 | `❌ Web search unavailable` | Serpstack and the Gemini Search backup both failed. | Check the banner for the exact source. Add/renew `Serpstack`, or enable grounding/billing for Gemini. Normal notes answers still work. |
 | `Serpstack (usage_limit_reached)` | The Serpstack monthly search allowance is exhausted. | Upgrade or wait for the quota to reset. Gemini Search is tried as a backup. |
-| `Serpstack (invalid_access_key)` | The Render key is wrong, inactive, or blocked from HTTPS. | Check the `Serpstack` value in Render Environment and restart the service. |
+| `Serpstack (invalid_access_key)` | The Render key is wrong, or the Serpstack free plan is not active in APILayer. | Use the same collective APILayer key, activate the Serpstack free plan, then restart the service. |
 | `Notes-only answer` | The model could not be reached, so the app copied the best PDF passages instead. | Read the troubleshooting check for the exact error; the app resumes AI answers automatically when the model is reachable. |
 
 ---

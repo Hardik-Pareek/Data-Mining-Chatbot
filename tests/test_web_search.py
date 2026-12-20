@@ -97,9 +97,35 @@ def test_search_sends_key_and_query_to_serpstack(monkeypatch):
 
     outcome = _search().search("what is data mining")
 
-    assert "api.serpstack.com/search" in captured["url"]
+    assert "api.apilayer.net/serpstack/search" in captured["url"]
     assert "access_key=test-key" in captured["url"]
     assert "query=what+is+data+mining" in captured["url"]
+    assert len(outcome.results) == 2
+
+
+def test_invalid_key_on_gateway_falls_back_to_the_legacy_host(monkeypatch):
+    calls: list[str] = []
+    body = json.dumps({"error": {"code": "invalid_access_key"}}).encode("utf-8")
+
+    def fake_urlopen(request, **_kwargs):
+        calls.append(request.full_url)
+        if "api.apilayer.net" in request.full_url:
+            raise urllib.error.HTTPError(
+                request.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(body),
+            )
+        return FakeResponse(_payload())
+
+    monkeypatch.setattr("chatbot.web_search.urllib.request.urlopen", fake_urlopen)
+
+    outcome = _search().search("what is data mining")
+
+    assert len(calls) == 2
+    assert "api.apilayer.net/serpstack/search" in calls[0]
+    assert "api.serpstack.com/search" in calls[1]
     assert len(outcome.results) == 2
 
 
@@ -188,6 +214,7 @@ def test_invalid_key_reports_a_configuration_hint(monkeypatch):
     assert caught.value.category == "configuration"
     assert caught.value.hint is not None
     assert "Serpstack" in caught.value.hint
+    assert "collective APILayer key" in caught.value.hint
 
 
 def test_network_failure_is_transient(monkeypatch):

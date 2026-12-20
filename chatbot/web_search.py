@@ -1,7 +1,9 @@
 """Serpstack client used by Web Answer mode.
 
-Serpstack is queried server-side with the key stored in Render Environment. Only
-a fixed allowlist of response fields is passed back to Gemini, and the text is
+Serpstack is queried server-side with the key stored in Render Environment. The
+APILayer gateway is tried first because a collective APILayer key is valid
+there; the legacy Serpstack host remains as a fallback for older keys. Only a
+fixed allowlist of response fields is passed back to Gemini, and the text is
 labelled as untrusted so a malicious search snippet cannot act as an instruction.
 """
 
@@ -19,10 +21,14 @@ from .knowledge import sanitize_text
 
 logger = logging.getLogger(__name__)
 
-SERPSTACK_ENDPOINT = "https://api.serpstack.com/search"
+SERPSTACK_ENDPOINTS = (
+    "https://api.apilayer.net/serpstack/search",
+    "https://api.serpstack.com/search",
+)
 SERPSTACK_CONFIG_HINT = (
-    "Add `Serpstack` (or `SERPSTACK_API_KEY`, `APILAYER_ACCESS_KEY`, "
-    "`APILAYER_API_KEY`) to Render Environment and restart the service."
+    "Add `APILAYER_ACCESS_KEY` (or `Serpstack`, `SERPSTACK_API_KEY`, "
+    "`APILAYER_API_KEY`) to Render Environment, make sure the Serpstack free "
+    "plan is active in APILayer, and restart the service."
 )
 
 
@@ -140,6 +146,15 @@ def _error_from_payload(
     hint = SERPSTACK_CONFIG_HINT if category == "configuration" else None
     if kind == "https_access_restricted":
         hint = "Upgrade the Serpstack plan to HTTPS, or allow HTTPS for this key."
+    elif (
+        kind == "invalid_access_key"
+        or api_code == "invalid_access_key"
+        or api_code == "101"
+    ):
+        hint = (
+            "Use the same collective APILayer key used by your other products, "
+            "and make sure the Serpstack free plan is active in APILayer."
+        )
 
     return WebSearchError(message, category=category, code=code, hint=hint)
 
@@ -227,11 +242,49 @@ class SerpstackSearch:
                 "the search query was empty", category="unsupported"
             )
 
+        for endpoint in SERPSTACK_ENDPOINTS:
+            try:
+                payload = self._request(endpoint, clean_query)
+            except WebSearchError as exc:
+                # A collective APILayer key is rejected by the legacy host. Try
+                # it first on the gateway, then fall back for older Serpstack
+                # keys only when the gateway says the key itself is invalid.
+                retry_with_legacy = (
+                    endpoint == SERPSTACK_ENDPOINTS[0]
+                    and exc.category == "configuration"
+                    and (exc.code in {101, 401} or "invalid_access_key" in str(exc))
+                )
+                if retry_with_legacy:
+                    logger.info(
+                        "APILayer gateway rejected the key; trying the legacy "
+                        "Serpstack endpoint."
+                    )
+                    continue
+                raise
+
+            outcome = _parse_results(payload, self.max_results)
+            logger.info(
+                "Serpstack search via %s: key=%s results=%s",
+                urllib.parse.urlsplit(endpoint).netloc,
+                self.key_name or "unset",
+                len(outcome.results),
+            )
+            return outcome
+
+        raise WebSearchError(
+            "no Serpstack endpoint accepted the configured key",
+            category="configuration",
+            hint=SERPSTACK_CONFIG_HINT,
+        )
+
+    def _request(self, endpoint: str, clean_query: str) -> dict[str, object]:
+        """Send one search request and return its validated JSON payload."""
+
         params = urllib.parse.urlencode(
             {"access_key": self.api_key, "query": clean_query}
         )
         request = urllib.request.Request(
-            f"{SERPSTACK_ENDPOINT}?{params}",
+            f"{endpoint}?{params}",
             headers={
                 "Accept": "application/json",
                 "User-Agent": "data-mining-chatbot/2.0",
@@ -255,21 +308,17 @@ class SerpstackSearch:
                 "Serpstack returned an unreadable response", category="unavailable"
             )
 
-        if payload.get("success") is False:
+        if (
+            payload.get("success") is False
+            or payload.get("error")
+            or (
+                isinstance(payload.get("request"), dict)
+                and payload["request"].get("success") is False
+            )
+        ):
             raise _error_from_payload(payload)
 
-        request_meta = payload.get("request")
-        if isinstance(request_meta, dict) and request_meta.get("success") is False:
-            raise _error_from_payload(payload)
-
-        if payload.get("error"):
-            raise _error_from_payload(payload)
-
-        outcome = _parse_results(payload, self.max_results)
-        logger.info(
-            "Serpstack search: key=%s results=%s", self.key_name or "unset", len(outcome.results)
-        )
-        return outcome
+        return payload
 
 
 def format_web_results(outcome: WebSearchOutcome) -> str:
