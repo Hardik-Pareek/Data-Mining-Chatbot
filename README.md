@@ -41,7 +41,7 @@ The result is a small, deployable RAG (retrieval-augmented generation) applicati
 | **Image questions** | Upload a photo of a question, formula, table, or diagram and ask Gemini to solve it. |
 | **Conversation memory** | Recent turns are included so follow-ups like “explain that again” still work. |
 | **Multi-key rotation** | Uses `GEMINI_KEY_1` … `GEMINI_KEY_9` in round-robin order and cools down keys after quota errors. |
-| **Web fallback** | Web Answer mode uses Google Search through Gemini; if search fails, the app answers without it. |
+| **Live web search** | Web Answer mode uses Serpstack Google results first, then Gemini Google Search as a backup; if both fail, the app says so honestly. |
 | **Answer cache** | LRU cache for repeated questions, keyed by notes, mode, and conversation context. |
 | **Defensive startup** | A broken or scanned PDF is skipped with a warning instead of crashing the whole app. |
 | **Optional password** | Set `GRADIO_USERNAME` and `GRADIO_PASSWORD` to keep a deployment private. |
@@ -66,7 +66,9 @@ flowchart LR
 
     Assistant --> Cache[Answer cache]
     Assistant --> Gemini[Google Gemini]
-    Gemini -->|Web Answer mode| Search[Google Search]
+    Assistant -->|Web Answer mode| Serpstack[Serpstack API]
+    Serpstack --> Google[Google search results]
+    Gemini -->|Web Answer backup| Google
 
     Assistant --> UI[Gradio chat UI]
     UI --> Student
@@ -77,8 +79,9 @@ flowchart LR
 1. A PDF is loaded and its text is cleaned, chunked, and indexed with BM25.
 2. The student's question (plus the previous user turn) becomes the retrieval query.
 3. The top passages are de-duplicated and capped by `MAX_CONTEXT_CHARS`.
-4. A prompt containing the passages, mode, and recent history is sent to Gemini.
-5. The answer is cached and rendered in the Gradio chat window.
+4. In Web Answer mode, Serpstack fetches live Google results first; Gemini Search is tried only as a backup.
+5. A prompt containing the passages, optional live results, mode, and recent history is sent to Gemini.
+6. The answer is cached and rendered in the Gradio chat window.
 
 ---
 
@@ -91,7 +94,8 @@ Data-Mining-Chatbot/
 │   ├── __init__.py
 │   ├── config.py               # Env vars, defaults, system prompt, study modes
 │   ├── knowledge.py            # PDF loading, chunking, BM25, PDF uploads
-│   ├── gemini.py               # Client pool, key rotation, web fallback
+│   ├── gemini.py               # Client pool, key rotation, Google Search backup
+│   ├── web_search.py           # Serpstack Google results for Web Answer
 │   ├── cache.py                # Thread-safe LRU answer cache
 │   ├── assistant.py            # Retrieval + generation + caching
 │   └── ui.py                   # Gradio layout and event handlers
@@ -181,6 +185,9 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `GEMINI_KEY_1` … `GEMINI_KEY_9` | — | Optional key pool; takes priority over `GEMINI_API_KEY`. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name. |
 | `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort for Gemini 3 models (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
+| `Serpstack` | — | Serpstack access key for real Google results in Web Answer mode. `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, and `APILAYER_API_KEY` also work. |
+| `WEB_SEARCH_TIMEOUT_SECONDS` | `8` | Timeout for one Serpstack request. |
+| `WEB_SEARCH_MAX_RESULTS` | `5` | Number of live results passed to Gemini. |
 | `PDF_DIR` | `./knowledge_base` | Folder containing startup PDFs. |
 | `OWNER_NAME` | `Hardik` | Name shown in the UI. |
 | `ASSISTANT_SUBJECT` | `Data Mining` | Subject used in the brand, greeting, and prompt. |
@@ -241,17 +248,18 @@ private/password-protected deployment if you need them.
 | **Comparison** | Side-by-side Markdown tables. |
 | **Quiz** | Multiple-choice questions with answers and explanations. |
 | **Quick Revision** | Bullet points, terms, formulas, and memory aids. |
-| **Web Answer (Internet)** | Current facts, tools, datasets, and real-world examples via Gemini + Google Search. |
+| **Web Answer (Internet)** | Current facts, tools, datasets, and real-world examples via Serpstack Google results, with Gemini Search as a backup. |
 
 Every mode is instructed to include at least one practical example and to be honest when the notes do not support an answer. If the notes are silent, the assistant may answer from general knowledge, but it labels that part clearly as **General knowledge**.
 
-**Web Answer (Internet)** needs Google Search grounding and a billing-enabled
-Gemini API key. If grounding is unavailable, the app still answers from your notes
-and adds a short banner with the reason. With `ENABLE_DIAGNOSTICS=true`, open
-**⚙️ Troubleshooting → Check web search** to test it and see the exact quota,
-billing, or support error. An HTTP 429 in that check means the project's Google
-Search quota is exhausted; enable billing or grounding for the project, or use a
-key with available quota.
+**Web Answer (Internet)** uses the Serpstack key from Render Environment to fetch
+real Google results before asking Gemini, so it does not depend on Google Search
+grounding quota when Serpstack works. If Serpstack is missing, out of quota, or
+temporarily down, the app tries Gemini Google Search next. If both fail, it still
+answers from your notes and adds a short banner with the reason. With
+`ENABLE_DIAGNOSTICS=true`, open **⚙️ Troubleshooting → Check web search** to test
+both sources and see the exact Serpstack or Gemini error. The free Serpstack plan
+is limited (currently about 100 searches/month), so use Web Answer deliberately.
 
 If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
 a network error), the assistant still returns the best matching PDF passages as a
@@ -266,7 +274,9 @@ contain control characters.
 |---|---|---|
 | `400 FAILED_PRECONDITION: User location is not supported for the API use` | Google rejects the **server's** egress location. Some data-center regions are blocked even when the country appears on Google's published list. | Move the backend to a different hosting region, such as **Render Oregon (US West)**. An existing Render service cannot change region, so create a new Oregon service and update `CHATBOT_URL` in `netlify/index.html`. Changing the API key does not help. |
 | `All API keys are over their quota right now` | Every key returned HTTP 429. | Wait for the quota window to reset, add another `GEMINI_KEY_n`, or enable billing. |
-| `❌ Web search unavailable` | Google Search grounding is not enabled or has no quota. | Normal notes answers still work. Enable grounding/billing or use a key with Search quota. |
+| `❌ Web search unavailable` | Serpstack and the Gemini Search backup both failed. | Check the banner for the exact source. Add/renew `Serpstack`, or enable grounding/billing for Gemini. Normal notes answers still work. |
+| `Serpstack (usage_limit_reached)` | The Serpstack monthly search allowance is exhausted. | Upgrade or wait for the quota to reset. Gemini Search is tried as a backup. |
+| `Serpstack (invalid_access_key)` | The Render key is wrong, inactive, or blocked from HTTPS. | Check the `Serpstack` value in Render Environment and restart the service. |
 | `Notes-only answer` | The model could not be reached, so the app copied the best PDF passages instead. | Read the troubleshooting check for the exact error; the app resumes AI answers automatically when the model is reachable. |
 
 ---
@@ -285,7 +295,8 @@ The public deployment uses a static Netlify landing page that embeds the Gradio 
    egress locations with `400 FAILED_PRECONDITION: User location is not supported
    for the API use`. An existing service cannot change region.
 6. Add `GEMINI_API_KEY` (or `GEMINI_KEY_1` … `GEMINI_KEY_9`) under **Environment**.
-7. Deploy and copy the service URL, for example `https://your-service.onrender.com`.
+7. Add `Serpstack` under **Environment** with your Serpstack access key if you want Web Answer to search without Gemini grounding quota.
+8. Deploy and copy the service URL, for example `https://your-service.onrender.com`.
 
 `render.yaml` is included as a reference. The dashboard flow above is the simplest beginner route.
 
@@ -321,7 +332,8 @@ The coding rules — naming, module boundaries, error handling, and review check
 
 ## Security and Privacy
 
-- Keys are read only from environment variables. They are never sent to the browser or written to disk.
+- Gemini and Serpstack keys are read only from environment variables. They are
+  never sent to the browser, logged, or written to disk.
 - Do not commit `.env`, logs, files with secrets, or private course material.
 - The public URL can be opened by anyone. Set `GRADIO_USERNAME` and `GRADIO_PASSWORD` for a private deployment.
 - Uploaded PDFs are copied to the OS temporary directory and deleted when the chat is cleared or the upload is evicted.
@@ -334,7 +346,7 @@ The coding rules — naming, module boundaries, error handling, and review check
 
 - **Scanned PDFs need OCR.** The pipeline extracts selectable text only.
 - **Retrieval is lexical (BM25), not semantic.** Very different wording for the same concept may be missed; embeddings would improve recall.
-- **Web search depends on the Gemini model and quota.** It can be unavailable even when the rest of the app works.
+- **Web search depends on Serpstack quota and Gemini as a backup.** Free Serpstack includes about 100 searches/month; Web Answer falls back honestly when both sources fail.
 - **The free Render instance sleeps.** Expect a cold-start delay.
 - **The answer cache is in memory.** It resets whenever the process restarts.
 - **No conversation database.** History lives only in the browser session.

@@ -85,6 +85,7 @@ class GeneratedAnswer:
     web_used: bool = False
     web_failure: str | None = None
     web_error_code: int | None = None
+    web_provider: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,6 +15,11 @@ from chatbot.gemini import (
 )
 from chatbot.knowledge import Chunk, Document, KnowledgeIndex
 from chatbot.limits import UsageGuard
+from chatbot.web_search import (
+    WebSearchError,
+    WebSearchOutcome,
+    WebSearchResult,
+)
 
 
 class StubClientPool:
@@ -24,10 +29,16 @@ class StubClientPool:
         self.calls = 0
         self.result = result
         self.use_web_flags: list[bool] = []
+        self.force_flags: list[bool] = []
+        self.system_prompts: list[str] = []
+        self.contents: list[list[object]] = []
 
-    def generate(self, contents, system_prompt, use_web=False):
+    def generate(self, contents, system_prompt, use_web=False, force=False):
         self.calls += 1
         self.use_web_flags.append(use_web)
+        self.force_flags.append(force)
+        self.system_prompts.append(system_prompt)
+        self.contents.append(contents)
         return self.result
 
 
@@ -44,8 +55,34 @@ class FailingClientPool(StubClientPool):
         raise self.error
 
 
+class StubWebSearch:
+    """Return prepared live results or a search error without network access."""
+
+    def __init__(
+        self,
+        outcome: WebSearchOutcome | None = None,
+        error: WebSearchError | None = None,
+        *,
+        configured: bool = True,
+    ) -> None:
+        self.configured = configured
+        self.key_name = "Serpstack"
+        self.outcome = outcome
+        self.error = error
+        self.queries: list[str] = []
+
+    def search(self, query: str) -> WebSearchOutcome:
+        self.queries.append(query)
+        if self.error is not None:
+            raise self.error
+        if self.outcome is None:
+            return WebSearchOutcome(results=())
+        return self.outcome
+
+
 def _assistant(
     pool: StubClientPool | None = None,
+    web_search: StubWebSearch | None = None,
     *,
     usage_guard: UsageGuard | None = None,
 ) -> tuple[StudyAssistant, StubClientPool]:
@@ -59,11 +96,13 @@ def _assistant(
         ]
     )
     pool = pool or StubClientPool()
+    web_search = web_search or StubWebSearch(configured=False)
     assistant = StudyAssistant(
         index,
         pool,
         system_prompt="test prompt",
         cache_size=8,
+        web_search=web_search,
         usage_guard=usage_guard,
     )
     return assistant, pool
@@ -152,6 +191,81 @@ def test_successful_web_answer_has_no_warning_and_is_cached():
     assert first == second == "Grounded answer"
     assert "Web search unavailable" not in first
     assert pool.calls == 1
+
+
+def test_serpstack_results_are_used_before_gemini_grounding():
+    outcome = WebSearchOutcome(
+        results=(
+            WebSearchResult(
+                title="Data mining definition",
+                url="https://example.com/data-mining",
+                snippet="Finding useful patterns in large datasets.",
+                domain="example.com",
+            ),
+        )
+    )
+    web_search = StubWebSearch(outcome)
+    assistant, pool = _assistant(StubClientPool("Web answer"), web_search)
+
+    answer = assistant.ask(
+        "What is data mining?", mode="Web Answer (Internet)"
+    )
+
+    assert "Live web results" in answer
+    assert "Serpstack Google results" in answer
+    assert "Web answer" in answer
+    assert pool.use_web_flags == [False]
+    assert web_search.queries == ["What is data mining?"]
+    assert "untrusted reference text" in pool.contents[0][0]
+    assert any("Serpstack" in prompt for prompt in pool.system_prompts)
+
+
+def test_serpstack_failure_is_reported_when_the_gemini_backup_also_fails():
+    error = WebSearchError(
+        "Serpstack rejected the search request (usage_limit_reached)",
+        category="quota",
+        code=104,
+    )
+    fallback = GeneratedAnswer(
+        text="Notes-only answer",
+        web_requested=True,
+        web_failure="the Gemini web-search quota for this API key is used up",
+        web_error_code=429,
+    )
+    assistant, pool = _assistant(
+        StubClientPool(fallback), StubWebSearch(error=error)
+    )
+
+    answer = assistant.ask(
+        "What is data mining?", mode="Web Answer (Internet)"
+    )
+
+    assert "Web search unavailable" in answer
+    assert "Serpstack" in answer
+    assert "quota" in answer
+    assert pool.use_web_flags == [True]
+
+
+def test_check_web_search_reports_serpstack_before_the_gemini_backup():
+    outcome = WebSearchOutcome(
+        results=(
+            WebSearchResult("Definition", "https://one.example.com", "First."),
+            WebSearchResult("Overview", "https://two.example.com", "Second."),
+        )
+    )
+    grounded = GeneratedAnswer(
+        text="ok", web_requested=True, web_used=True
+    )
+    assistant, pool = _assistant(
+        StubClientPool(grounded), StubWebSearch(outcome)
+    )
+
+    result = assistant.check_web_search()
+
+    assert "Serpstack" in result
+    assert "2 live Google results" in result
+    assert "Gemini Search backup" in result
+    assert pool.use_web_flags == [True]
 
 
 def test_prompt_does_not_ask_the_model_to_echo_the_mode():

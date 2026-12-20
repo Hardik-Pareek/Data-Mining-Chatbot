@@ -428,7 +428,10 @@ def build_app(assistant: StudyAssistant):
             choices=list(config.STUDY_MODES),
             value=config.DEFAULT_MODE,
             label="Study Mode",
-            info="Web Answer uses Google Search; other modes answer from your notes.",
+            info=(
+                "Web Answer uses Serpstack Google results first, then Gemini "
+                "Search if needed; other modes answer from your notes."
+            ),
         )
 
         chatbot = gr.Chatbot(

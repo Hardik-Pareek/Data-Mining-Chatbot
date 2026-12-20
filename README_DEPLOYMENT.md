@@ -10,8 +10,8 @@ landing page that embeds the backend in an iframe.
   Web Answer modes
 - PDF text extraction and BM25 retrieval
 - Optional visitor PDF upload (session-only)
-- Gemini responses, Google Search in Web Answer mode, conversation history, and
-  answer cache
+- Gemini responses, Serpstack Google results in Web Answer mode, the Gemini
+  Search backup, conversation history, and answer cache
 - Image upload and image understanding
 - The 78-page study guide, downloadable from the Netlify page
 - The orange/light Gradio interface
@@ -41,7 +41,10 @@ landing page that embeds the backend in an iframe.
 8. In **Environment**, add one of:
    - `GEMINI_API_KEY`, or
    - `GEMINI_KEY_1` … `GEMINI_KEY_9` for a key pool.
-9. Optional environment variables:
+9. Add `Serpstack` with your Serpstack access key. Web Answer uses it first, so
+   live Google results work without Google Search grounding quota. The names
+   `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, and `APILAYER_API_KEY` also work.
+10. Optional environment variables:
 
    | Variable | Default | Notes |
    |---|---|---|
@@ -62,7 +65,7 @@ landing page that embeds the backend in an iframe.
    | `GRADIO_USERNAME` / `GRADIO_PASSWORD` | — | Set both to password-protect the app. |
    | `LOG_LEVEL` | `INFO` | Use `DEBUG` while troubleshooting. |
 
-10. Deploy. Copy the service URL, for example
+11. Deploy. Copy the service URL, for example
     `https://your-service.onrender.com`.
 
 `render.yaml` is included as a reference; the dashboard flow above is the

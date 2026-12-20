@@ -45,6 +45,10 @@ services:
         value: "150"
       - key: ENABLE_DIAGNOSTICS
         value: "false"
+      # Set this to your Serpstack access key in the Render dashboard.
+      # The literal name `Serpstack` is what the current deployment uses.
+      - key: Serpstack
+        sync: false
       - key: ASSISTANT_SUBJECT
         value: Data Mining
       - key: ALLOW_PDF_UPLOAD
