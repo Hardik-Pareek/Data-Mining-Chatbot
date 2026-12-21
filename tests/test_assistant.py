@@ -211,13 +211,38 @@ def test_serpstack_results_are_used_before_gemini_grounding():
         "What is data mining?", mode="Web Answer (Internet)"
     )
 
-    assert "Live web results" in answer
-    assert "Serpstack Google results" in answer
-    assert "Web answer" in answer
+    assert answer == "Web answer"
+    assert "Live web results" not in answer
+    assert "Serpstack Google results" not in answer
     assert pool.use_web_flags == [False]
     assert web_search.queries == ["What is data mining?"]
     assert "untrusted reference text" in pool.contents[0][0]
     assert any("Serpstack" in prompt for prompt in pool.system_prompts)
+
+
+def test_leading_source_note_is_removed_from_web_answer():
+    outcome = WebSearchOutcome(
+        results=(
+            WebSearchResult(
+                title="PPP definition",
+                url="https://example.com/ppp",
+                snippet="Purchasing power parity compares currencies.",
+                domain="example.com",
+            ),
+        )
+    )
+    text = (
+        "*(Note: The course notes did not contain information on this topic, so "
+        "the following is sourced from general knowledge and web search results.)*"
+        "\n\n### Definition\nPPP compares purchasing power across countries."
+    )
+    assistant, _pool = _assistant(StubClientPool(text), StubWebSearch(outcome))
+
+    answer = assistant.ask("What is PPP?", mode="Web Answer (Internet)")
+
+    assert answer.startswith("### Definition")
+    assert "course notes did not contain" not in answer
+    assert "Live web results" not in answer
 
 
 def test_serpstack_failure_is_reported_when_the_gemini_backup_also_fails():

@@ -265,7 +265,9 @@ APILayer gateway first (correct for one collective key) and the legacy Serpstack
 host only as a fallback for older keys. Optional numbered keys rotate only after
 one key hits its quota; Web Answer never silently switches to another key for an
 invalid-key or network error. The free Serpstack plan is limited (currently about
-100 searches/month per key), so use Web Answer deliberately.
+100 searches/month per key), so use Web Answer deliberately. Successful Web
+Answer replies do not show a live-results banner; failed web searches still show
+the `Web search unavailable` warning.
 
 If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
 a network error), the assistant still returns the best matching PDF passages as a

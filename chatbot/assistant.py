@@ -281,17 +281,9 @@ Instructions:
 
     @staticmethod
     def _with_web_notice(answer: str, result: GeneratedAnswer) -> str:
-        """Label live answers and honest fallbacks in Web Answer mode."""
+        """Show honest fallback notices without cluttering live answers."""
 
-        if not result.web_requested:
-            return answer
-
-        if result.web_used:
-            if result.web_provider == "Serpstack":
-                return (
-                    "> 🔎 **Live web results:** Serpstack Google results were "
-                    "used for this answer.\n\n" + answer
-                )
+        if not result.web_requested or result.web_used:
             return answer
 
         reason = result.web_failure or "the search request failed"
@@ -300,6 +292,18 @@ Instructions:
             "This answer uses your course notes and general knowledge only."
             f"\n\n{answer}"
         )
+
+    @staticmethod
+    def _strip_leading_source_note(text: str) -> str:
+        """Drop a model-written opening note about notes and web sources."""
+
+        note = re.compile(
+            r"^\s*(?:\*\(|\(|\*|_)?\s*Note:\s*[^\n]*(?:course notes|study notes|notes)"
+            r"[^\n]*(?:general knowledge|web search|web results|web sources|internet)"
+            r"[^\n]*(?:\n+|$)",
+            re.IGNORECASE,
+        )
+        return note.sub("", text, count=1).lstrip()
 
     @staticmethod
     def _remove_false_web_claims(text: str) -> str:
@@ -516,7 +520,7 @@ Instructions:
                         or "the search request failed",
                     )
 
-            answer_text = answer.text
+            answer_text = self._strip_leading_source_note(answer.text)
             if mode == config.WEB_MODE and not answer.web_used:
                 answer_text = self._remove_false_web_claims(answer_text)
             rendered = self._with_web_notice(answer_text, answer)
