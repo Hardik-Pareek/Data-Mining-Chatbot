@@ -7,7 +7,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 
 from google import genai
@@ -86,6 +86,34 @@ class GeneratedAnswer:
     web_failure: str | None = None
     web_error_code: int | None = None
     web_provider: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StreamStart:
+    """Web metadata known before the first streamed answer text arrives."""
+
+    web_requested: bool = False
+    web_used: bool = False
+    web_failure: str | None = None
+    web_error_code: int | None = None
+    web_provider: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StreamDelta:
+    """Incremental answer text from one Gemini response chunk."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class StreamEnd:
+    """Final answer metadata after the stream finishes."""
+
+    answer: GeneratedAnswer
+
+
+StreamEvent = StreamStart | StreamDelta | StreamEnd
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +209,16 @@ def _response_text(response: object) -> str:
     return (text or "").strip()
 
 
+def _chunk_text(response: object) -> str:
+    """Return one streamed chunk's text without trimming its spacing."""
+
+    try:
+        text = response.text
+    except Exception:  # thought-only or blocked chunks may have no text
+        return ""
+    return text or ""
+
+
 def _finish_reason(response: object) -> str:
     candidates = getattr(response, "candidates", None) or []
     candidate = candidates[0] if candidates else None
@@ -206,6 +244,44 @@ def _safe_detail(exc: Exception, limit: int = 300) -> str:
     message = getattr(exc, "message", None) or str(exc)
     message = " ".join(str(message).split())
     return message[:limit]
+
+
+class _GroundedUnavailableError(RuntimeError):
+    """Internal signal to fall back from Gemini grounding to plain generation."""
+
+    def __init__(self, kind: str, code: int | None) -> None:
+        super().__init__(kind)
+        self.kind = kind
+        self.code = code
+
+
+class _StreamMetadata:
+    """Accumulate the finish reason and token usage reported by stream chunks."""
+
+    def __init__(self) -> None:
+        self.finish_reason = ""
+        self.block_reason = ""
+        self.thought_tokens = 0
+        self.answer_tokens = 0
+        self.usage_response: object | None = None
+
+    def update(self, chunk: object) -> None:
+        finish_reason = _finish_reason(chunk)
+        if finish_reason:
+            self.finish_reason = finish_reason
+        block_reason = _block_reason(chunk)
+        if block_reason:
+            self.block_reason = block_reason
+
+        usage = getattr(chunk, "usage_metadata", None)
+        if usage is not None:
+            self.usage_response = chunk
+            self.thought_tokens = max(
+                self.thought_tokens, _token_count(chunk, "thoughts_token_count")
+            )
+            self.answer_tokens = max(
+                self.answer_tokens, _token_count(chunk, "candidates_token_count")
+            )
 
 
 class GeminiClientPool:
@@ -305,6 +381,21 @@ class GeminiClientPool:
             self._web_error_code = code
             return self._web_failure or WEB_FAILURE_MESSAGES[WEB_FAILURE_UNAVAILABLE]
 
+    def _build_config(
+        self, system_prompt: str, use_web: bool
+    ) -> types.GenerateContentConfig:
+        thinking_config = (
+            types.ThinkingConfig(thinking_level=self.thinking_level)
+            if self.thinking_level
+            else None
+        )
+        return types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            max_output_tokens=self.max_output_tokens,
+            thinking_config=thinking_config,
+            tools=([types.Tool(google_search=types.GoogleSearch())] if use_web else None),
+        )
+
     def _call(
         self,
         client: genai.Client,
@@ -312,21 +403,23 @@ class GeminiClientPool:
         system_prompt: str,
         use_web: bool,
     ):
-        thinking_config = (
-            types.ThinkingConfig(thinking_level=self.thinking_level)
-            if self.thinking_level
-            else None
-        )
-        generate_config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            max_output_tokens=self.max_output_tokens,
-            thinking_config=thinking_config,
-            tools=([types.Tool(google_search=types.GoogleSearch())] if use_web else None),
-        )
         return client.models.generate_content(
             model=self.model,
             contents=contents,
-            config=generate_config,
+            config=self._build_config(system_prompt, use_web),
+        )
+
+    def _call_stream(
+        self,
+        client: genai.Client,
+        contents: list[object],
+        system_prompt: str,
+        use_web: bool,
+    ) -> Iterator[object]:
+        return client.models.generate_content_stream(
+            model=self.model,
+            contents=contents,
+            config=self._build_config(system_prompt, use_web),
         )
 
     def _log_request(self, **details: object) -> None:
@@ -434,6 +527,365 @@ class GeminiClientPool:
             web_failure=reason,
             web_error_code=last_code,
         )
+
+    # ------------------------------------------------------------------
+    # Streaming generation
+    # ------------------------------------------------------------------
+    def generate_stream(
+        self,
+        contents: list[object],
+        system_prompt: str,
+        *,
+        use_web: bool = False,
+    ) -> Generator[StreamEvent, None, GeneratedAnswer]:
+        """Stream an answer while preserving key rotation and web fallback.
+
+        Yields ``StreamStart`` before the first text delta, then one
+        ``StreamDelta`` per model chunk, and finally ``StreamEnd`` with the full
+        answer metadata. The full answer is also returned from the generator.
+        """
+
+        deadline = time.monotonic() + self.request_deadline_ms / 1000
+
+        with self._lock:
+            circuit_remaining = max(0, int(self._circuit_blocked_until - time.time()))
+            circuit_reason = self._circuit_reason
+        if circuit_remaining > 0:
+            raise AllKeysCoolingDownError(circuit_reason or "All API keys are cooling down.")
+
+        if not use_web:
+            answer = yield from self._emit_stream(
+                self._stream_plain_answer(contents, system_prompt, deadline),
+                StreamStart(),
+                lambda text: GeneratedAnswer(text=text),
+            )
+            return answer
+
+        with self._lock:
+            is_paused = time.time() < self._web_blocked_until
+            paused_reason = self._web_failure
+            paused_code = self._web_error_code
+
+        if is_paused:
+            logger.info("Web search is paused; streaming notes-only answer.")
+            answer = yield from self._emit_stream(
+                self._stream_plain_answer(contents, system_prompt, deadline),
+                StreamStart(
+                    web_requested=True,
+                    web_failure=paused_reason,
+                    web_error_code=paused_code,
+                ),
+                lambda text: GeneratedAnswer(
+                    text=text,
+                    web_requested=True,
+                    web_failure=paused_reason,
+                    web_error_code=paused_code,
+                ),
+            )
+            return answer
+
+        try:
+            answer = yield from self._emit_stream(
+                self._stream_grounded_answer(contents, system_prompt, deadline),
+                StreamStart(web_requested=True, web_used=True),
+                lambda text: GeneratedAnswer(
+                    text=text,
+                    web_requested=True,
+                    web_used=True,
+                ),
+            )
+            return answer
+        except _GroundedUnavailableError as exc:
+            reason = self._pause_web(exc.kind, exc.code)
+            failure_code = exc.code
+            logger.warning("Web search unavailable; streaming notes-only answer: %s", reason)
+            if time.monotonic() >= deadline:
+                raise GenerationError("Request deadline exceeded during the web search.") from exc
+            answer = yield from self._emit_stream(
+                self._stream_plain_answer(contents, system_prompt, deadline),
+                StreamStart(
+                    web_requested=True,
+                    web_failure=reason,
+                    web_error_code=failure_code,
+                ),
+                lambda text: GeneratedAnswer(
+                    text=text,
+                    web_requested=True,
+                    web_failure=reason,
+                    web_error_code=failure_code,
+                ),
+            )
+            return answer
+
+    def _emit_stream(
+        self,
+        deltas: Iterator[str],
+        start: StreamStart,
+        build_answer: Callable[[str], GeneratedAnswer],
+    ) -> Generator[StreamEvent, None, GeneratedAnswer]:
+        """Wrap raw text deltas in start/delta/end events."""
+
+        started = False
+        while True:
+            try:
+                delta = next(deltas)
+            except StopIteration as stop:
+                full_text = stop.value
+                break
+            if not started:
+                yield start
+                started = True
+            yield StreamDelta(delta)
+        if not started:
+            raise GenerationError("Gemini returned no answer text.")
+        answer = build_answer(full_text)
+        yield StreamEnd(answer)
+        return answer
+
+    def _complete_stream(
+        self,
+        raw_answer: str,
+        metadata: _StreamMetadata,
+        key_name: str,
+        started_at: float,
+    ) -> str:
+        """Validate and log a completed stream, returning its final text."""
+
+        answer = raw_answer.strip()
+        if not answer:
+            reason = metadata.finish_reason or metadata.block_reason or "no text returned"
+            detail = f"{self.model} returned no answer text ({reason})."
+            if metadata.thought_tokens:
+                detail += f" Thinking used {metadata.thought_tokens} tokens."
+            if metadata.block_reason:
+                detail += f" Prompt block reason: {metadata.block_reason}."
+            raise GenerationError(detail)
+
+        if "MAX_TOKENS" in metadata.finish_reason:
+            answer += "\n\n*(The answer was cut off. Ask me to continue.)*"
+
+        self._log_request(
+            key_name=key_name,
+            status="Success",
+            elapsed=round(time.time() - started_at, 2),
+            finish_reason=metadata.finish_reason or "STOP",
+            input_tokens=getattr(metadata.usage_response, "prompt_token_count", 0) or 0,
+            output_tokens=metadata.answer_tokens,
+            thought_tokens=metadata.thought_tokens,
+        )
+        return answer
+
+    def _stream_plain_answer(
+        self,
+        contents: list[object],
+        system_prompt: str,
+        deadline: float,
+    ) -> Generator[str, None, str]:
+        """Stream without the search tool, rotating keys on pre-text errors."""
+
+        last_error: Exception | None = None
+        last_code: int | None = None
+        keys_tried = 0
+        quota_failures = 0
+        other_failure = False
+        deadline_hit = False
+
+        for key_name, client, index in self._available_keys(limit=self.max_keys_per_request):
+            if time.monotonic() >= deadline:
+                last_error = TimeoutError("request deadline exceeded")
+                other_failure = True
+                deadline_hit = True
+                break
+
+            keys_tried += 1
+            started_at = time.time()
+            metadata = _StreamMetadata()
+            parts: list[str] = []
+            yielded = False
+            try:
+                for chunk in self._call_stream(client, contents, system_prompt, False):
+                    metadata.update(chunk)
+                    delta = _chunk_text(chunk)
+                    if not delta:
+                        continue
+                    yielded = True
+                    parts.append(delta)
+                    yield delta
+
+                raw_answer = "".join(parts)
+                answer = self._complete_stream(raw_answer, metadata, key_name, started_at)
+                suffix = (
+                    answer[len(raw_answer.strip()) :]
+                    if answer.startswith(raw_answer.strip())
+                    else ""
+                )
+                if suffix:
+                    yield suffix
+
+                with self._lock:
+                    self._current_index = (index + 1) % len(self._clients)
+                self._close_circuit()
+                return answer
+            except errors.APIError as exc:
+                if yielded:
+                    code = _error_code(exc)
+                    self._log_request(
+                        key_name=key_name,
+                        status="Failed",
+                        elapsed=round(time.time() - started_at, 2),
+                        error=f"API error {code}: {_safe_detail(exc)}",
+                    )
+                    logger.warning(
+                        "Gemini stream interrupted after partial answer: key=%s code=%s detail=%s",
+                        key_name,
+                        code,
+                        _safe_detail(exc),
+                    )
+                    raise GenerationError(
+                        f"Gemini stream interrupted: {_safe_detail(exc)}"
+                    ) from exc
+
+                last_error = exc
+                code = _error_code(exc)
+                last_code = code
+                if code == 429:
+                    quota_failures += 1
+                    self._block_key(key_name, started_at, exc)
+                else:
+                    other_failure = True
+                    self._log_request(
+                        key_name=key_name,
+                        status="Failed",
+                        elapsed=round(time.time() - started_at, 2),
+                        error=f"API error {code}: {_safe_detail(exc)}",
+                    )
+                    logger.warning(
+                        "Gemini API error: key=%s code=%s detail=%s",
+                        key_name,
+                        code,
+                        _safe_detail(exc),
+                    )
+                if code in (400, 404):
+                    break
+            except Exception as exc:
+                if yielded:
+                    if isinstance(exc, GenerationError):
+                        raise
+                    logger.warning(
+                        "Gemini stream interrupted after partial answer: key=%s type=%s detail=%s",
+                        key_name,
+                        type(exc).__name__,
+                        _safe_detail(exc),
+                    )
+                    raise GenerationError(
+                        f"{type(exc).__name__}: {_safe_detail(exc)}"
+                    ) from exc
+
+                last_error = exc
+                other_failure = True
+                self._log_request(
+                    key_name=key_name,
+                    status="Failed",
+                    elapsed=round(time.time() - started_at, 2),
+                    error=f"{type(exc).__name__}: {_safe_detail(exc)}",
+                )
+                logger.warning(
+                    "Stream request failed: key=%s type=%s detail=%s",
+                    key_name,
+                    type(exc).__name__,
+                    _safe_detail(exc),
+                )
+
+        self._raise_plain_failure(
+            keys_tried=keys_tried,
+            quota_failures=quota_failures,
+            other_failure=other_failure,
+            deadline_hit=deadline_hit,
+            last_error=last_error,
+            last_code=last_code,
+        )
+
+    def _stream_grounded_answer(
+        self,
+        contents: list[object],
+        system_prompt: str,
+        deadline: float,
+    ) -> Generator[str, None, str]:
+        """Stream with Google Search grounding, or signal a plain fallback."""
+
+        last_kind = WEB_FAILURE_UNAVAILABLE
+        last_code: int | None = None
+
+        for key_name, client, index in self._available_keys(limit=self.max_keys_per_request):
+            if time.monotonic() >= deadline:
+                last_kind, last_code = WEB_FAILURE_UNAVAILABLE, None
+                break
+
+            started_at = time.time()
+            metadata = _StreamMetadata()
+            parts: list[str] = []
+            yielded = False
+            try:
+                for chunk in self._call_stream(
+                    client,
+                    contents,
+                    system_prompt + config.WEB_MODE_PROMPT,
+                    True,
+                ):
+                    metadata.update(chunk)
+                    delta = _chunk_text(chunk)
+                    if not delta:
+                        continue
+                    yielded = True
+                    parts.append(delta)
+                    yield delta
+
+                raw_answer = "".join(parts)
+                answer = self._complete_stream(raw_answer, metadata, key_name, started_at)
+                suffix = (
+                    answer[len(raw_answer.strip()) :]
+                    if answer.startswith(raw_answer.strip())
+                    else ""
+                )
+                if suffix:
+                    yield suffix
+
+                with self._lock:
+                    self._current_index = (index + 1) % len(self._clients)
+                self._close_circuit()
+                return answer
+            except errors.APIError as exc:
+                last_kind, last_code = _classify_web_failure(exc)
+                logger.warning(
+                    "Web search failed (%s, code=%s): %s",
+                    last_kind,
+                    last_code,
+                    exc,
+                )
+                if yielded:
+                    raise GenerationError(
+                        f"Gemini grounded stream interrupted: {_safe_detail(exc)}"
+                    ) from exc
+                # Grounding failures can consume only the search quota, so keep
+                # the key available for the plain fallback.
+                if last_kind in (WEB_FAILURE_BILLING, WEB_FAILURE_UNSUPPORTED):
+                    break
+            except Exception as exc:
+                if yielded:
+                    if isinstance(exc, GenerationError):
+                        raise
+                    raise GenerationError(
+                        f"{type(exc).__name__}: {_safe_detail(exc)}"
+                    ) from exc
+                last_kind, last_code = WEB_FAILURE_UNAVAILABLE, None
+                logger.warning(
+                    "Web search stream request failed: key=%s type=%s detail=%s",
+                    key_name,
+                    type(exc).__name__,
+                    _safe_detail(exc),
+                )
+
+        raise _GroundedUnavailableError(last_kind, last_code)
 
     # ------------------------------------------------------------------
     # Diagnostics
@@ -638,6 +1090,27 @@ class GeminiClientPool:
                     type(exc).__name__,
                     _safe_detail(exc),
                 )
+
+        self._raise_plain_failure(
+            keys_tried=keys_tried,
+            quota_failures=quota_failures,
+            other_failure=other_failure,
+            deadline_hit=deadline_hit,
+            last_error=last_error,
+            last_code=last_code,
+        )
+
+    def _raise_plain_failure(
+        self,
+        *,
+        keys_tried: int,
+        quota_failures: int,
+        other_failure: bool,
+        deadline_hit: bool,
+        last_error: Exception | None,
+        last_code: int | None,
+    ) -> None:
+        """Raise the same actionable error for plain sync and streamed calls."""
 
         if keys_tried == 0:
             if deadline_hit:

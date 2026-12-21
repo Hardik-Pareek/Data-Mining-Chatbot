@@ -12,6 +12,9 @@ from chatbot.gemini import (
     AllKeysCoolingDownError,
     GeneratedAnswer,
     LocationNotSupportedError,
+    StreamDelta,
+    StreamEnd,
+    StreamStart,
 )
 from chatbot.knowledge import Chunk, Document, KnowledgeIndex
 from chatbot.limits import UsageGuard
@@ -57,7 +60,6 @@ class FailingClientPool(StubClientPool):
 
 class StubWebSearch:
     """Return prepared live results or a search error without network access."""
-
     def __init__(
         self,
         outcome: WebSearchOutcome | None = None,
@@ -78,6 +80,44 @@ class StubWebSearch:
         if self.outcome is None:
             return WebSearchOutcome(results=())
         return self.outcome
+
+
+class StreamingStubClientPool(StubClientPool):
+    """Yield prepared stream events or chunks without calling Gemini."""
+
+    def __init__(
+        self,
+        chunks: tuple[str, ...] = ("Stub answer",),
+        *,
+        events: list[object] | None = None,
+        error_after_chunks: Exception | None = None,
+    ) -> None:
+        super().__init__()
+        self.chunks = list(chunks)
+        self.events = events
+        self.error_after_chunks = error_after_chunks
+        self.stream_calls = 0
+
+    def generate_stream(self, contents, system_prompt, use_web=False):
+        self.stream_calls += 1
+        self.use_web_flags.append(use_web)
+        self.system_prompts.append(system_prompt)
+        self.contents.append(contents)
+        if self.events is not None:
+            yield from self.events
+            return
+        yield StreamStart(web_requested=use_web, web_used=use_web)
+        for index, chunk in enumerate(self.chunks):
+            yield StreamDelta(chunk)
+            if self.error_after_chunks is not None and index == 0:
+                raise self.error_after_chunks
+        yield StreamEnd(
+            GeneratedAnswer(
+                text="".join(self.chunks),
+                web_requested=use_web,
+                web_used=use_web,
+            )
+        )
 
 
 def _assistant(
@@ -556,3 +596,99 @@ def test_global_budget_blocks_every_session():
 
     assert "shared hourly AI budget" in blocked
     assert pool.calls == 1
+
+
+def test_ask_stream_yields_incremental_snapshots_and_caches_final():
+    pool = StreamingStubClientPool(("Market ", "basket ", "analysis."))
+    assistant, _ = _assistant(pool)
+
+    snapshots = list(assistant.ask_stream("What is market basket analysis?"))
+
+    assert snapshots == [
+        "Market ",
+        "Market basket ",
+        "Market basket analysis.",
+    ]
+    assert pool.stream_calls == 1
+
+    cached = list(assistant.ask_stream("What is market basket analysis?"))
+    assert cached == ["Market basket analysis."]
+    assert pool.stream_calls == 1
+
+
+def test_ask_stream_hides_leading_source_note_while_streaming():
+    outcome = WebSearchOutcome(
+        results=(
+            WebSearchResult(
+                title="PPP definition",
+                url="https://example.com/ppp",
+                snippet="Purchasing power parity compares currencies.",
+                domain="example.com",
+            ),
+        )
+    )
+    pool = StreamingStubClientPool(
+        (
+            "*(Note: The course notes did not contain information on this topic, ",
+            "so the following is sourced from general knowledge and web search "
+            "results.)*\n\n",
+            "### Definition\nPPP compares purchasing power.",
+        )
+    )
+    assistant, _ = _assistant(pool, StubWebSearch(outcome))
+
+    snapshots = list(assistant.ask_stream("What is PPP?", mode="Web Answer (Internet)"))
+
+    assert snapshots == ["### Definition\nPPP compares purchasing power."]
+    assert all("course notes did not contain" not in item for item in snapshots)
+
+
+def test_streaming_web_fallback_is_honest_and_not_cached():
+    events = [
+        StreamStart(
+            web_requested=True,
+            web_used=False,
+            web_failure="the Gemini web-search quota for this API key is used up",
+            web_error_code=429,
+        ),
+        StreamDelta("Notes-only answer"),
+        StreamEnd(
+            GeneratedAnswer(
+                text="Notes-only answer",
+                web_requested=True,
+                web_failure="the Gemini web-search quota for this API key is used up",
+                web_error_code=429,
+            )
+        ),
+    ]
+    pool = StreamingStubClientPool(events=events)
+    assistant, _ = _assistant(pool)
+
+    first = list(assistant.ask_stream("What is data mining?", mode="Web Answer (Internet)"))
+    second = list(assistant.ask_stream("What is data mining?", mode="Web Answer (Internet)"))
+
+    assert len(first) == 1
+    assert first[0].startswith("> 🌐 **Web search unavailable**")
+    assert first[0].endswith("Notes-only answer")
+    assert "Serpstack is not configured" in first[0]
+    assert "quota" in first[0]
+    assert second == first
+    assert pool.stream_calls == 2
+
+
+def test_streaming_failure_after_partial_answer_keeps_partial_with_warning():
+    pool = StreamingStubClientPool(
+        ("Partial ", "answer"),
+        error_after_chunks=RuntimeError("connection dropped"),
+    )
+    assistant, _ = _assistant(pool)
+
+    snapshots = list(assistant.ask_stream("What is market basket analysis?"))
+
+    assert snapshots[0] == "Partial "
+    assert snapshots[-1].startswith("Partial")
+    assert "Response interrupted" in snapshots[-1]
+    assert "Notes-only answer" not in snapshots[-1]
+
+    list(assistant.ask_stream("What is market basket analysis?"))
+    assert pool.stream_calls == 2

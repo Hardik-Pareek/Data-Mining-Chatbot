@@ -15,6 +15,9 @@ from chatbot.gemini import (
     GeminiClientPool,
     GenerationError,
     LocationNotSupportedError,
+    StreamDelta,
+    StreamEnd,
+    StreamStart,
     _classify_web_failure,
     _error_code,
 )
@@ -257,3 +260,142 @@ def test_location_rejection_is_reported_actionably():
     diagnostic = pool.diagnose_plain(["hello"], "system")
     assert diagnostic.hint is not None
     assert "Render Oregon" in diagnostic.hint
+
+
+class FakeChunk:
+    def __init__(self, text: str, *, finish_reason: str = "") -> None:
+        self.text = text
+        if finish_reason:
+            self.candidates = (type("Candidate", (), {"finish_reason": finish_reason})(),)
+        else:
+            self.candidates = ()
+        self.prompt_feedback = None
+        self.usage_metadata = None
+
+
+def test_plain_stream_yields_start_deltas_and_final_answer():
+    chunks = [
+        FakeChunk("Hello"),
+        FakeChunk(" world"),
+        FakeChunk("!", finish_reason="STOP"),
+    ]
+
+    def stream_call(*_args, **_kwargs):
+        yield from chunks
+
+    pool = _plain_pool(lambda *_args, **_kwargs: None)
+    pool._call_stream = stream_call
+
+    events = list(pool.generate_stream(["hello"], "system"))
+
+    assert isinstance(events[0], StreamStart)
+    assert events[0].web_requested is False
+    assert [event.text for event in events if isinstance(event, StreamDelta)] == [
+        "Hello",
+        " world",
+        "!",
+    ]
+    assert isinstance(events[-1], StreamEnd)
+    assert events[-1].answer.text == "Hello world!"
+    assert events[-1].answer.web_used is False
+
+
+def test_stream_rotates_before_text_when_a_key_hits_quota():
+    calls: list[object] = []
+
+    def stream_call(client, *_args, **_kwargs):
+        calls.append(client)
+        if len(calls) == 1:
+            raise _api_error(429, "RESOURCE_EXHAUSTED")
+        yield FakeChunk("second key", finish_reason="STOP")
+
+    pool = _plain_pool(lambda *_args, **_kwargs: None)
+    pool._call_stream = stream_call
+
+    events = list(pool.generate_stream(["hello"], "system"))
+
+    assert len(calls) == 2
+    assert [event.text for event in events if isinstance(event, StreamDelta)] == [
+        "second key"
+    ]
+    assert events[-1].answer.text == "second key"
+    assert pool._key_blocked_until["GEMINI_KEY_1"] > time.time()
+
+
+def test_grounded_stream_falls_back_to_plain_stream():
+    def stream_call(_client, _contents, _system_prompt, use_web):
+        if use_web:
+            raise _api_error(429, "RESOURCE_EXHAUSTED")
+        yield FakeChunk("notes fallback", finish_reason="STOP")
+
+    pool = _plain_pool(lambda *_args, **_kwargs: None)
+    pool._call_stream = stream_call
+
+    events = list(pool.generate_stream(["hello"], "system", use_web=True))
+
+    assert isinstance(events[0], StreamStart)
+    assert events[0].web_requested is True
+    assert events[0].web_used is False
+    assert events[0].web_failure is not None
+    assert "quota" in events[0].web_failure
+    assert [event.text for event in events if isinstance(event, StreamDelta)] == [
+        "notes fallback"
+    ]
+    assert events[-1].answer.text == "notes fallback"
+    assert events[-1].answer.web_used is False
+    assert events[-1].answer.web_requested is True
+
+
+def test_grounded_stream_surfaces_web_used_metadata():
+    def stream_call(_client, _contents, _system_prompt, use_web):
+        assert use_web is True
+        yield FakeChunk("live answer", finish_reason="STOP")
+
+    pool = _plain_pool(lambda *_args, **_kwargs: None)
+    pool._call_stream = stream_call
+
+    events = list(pool.generate_stream(["hello"], "system", use_web=True))
+
+    assert isinstance(events[0], StreamStart)
+    assert events[0].web_used is True
+    assert events[-1].answer.text == "live answer"
+    assert events[-1].answer.web_used is True
+
+
+def test_stream_interruption_after_text_raises_instead_of_rotating():
+    calls: list[object] = []
+
+    def stream_call(client, *_args, **_kwargs):
+        calls.append(client)
+        yield FakeChunk("partial")
+        raise _api_error(429, "RESOURCE_EXHAUSTED")
+
+    pool = _plain_pool(lambda *_args, **_kwargs: None)
+    pool._call_stream = stream_call
+
+    seen = []
+    with pytest.raises(GenerationError):
+        for event in pool.generate_stream(["hello"], "system"):
+            seen.append(event)
+
+    assert len(calls) == 1
+    assert [event.text for event in seen if isinstance(event, StreamDelta)] == [
+        "partial"
+    ]
+
+
+def test_stream_max_tokens_adds_continuation_note():
+    def stream_call(*_args, **_kwargs):
+        yield FakeChunk("cut off", finish_reason="MAX_TOKENS")
+
+    pool = _plain_pool(lambda *_args, **_kwargs: None)
+    pool._call_stream = stream_call
+
+    events = list(pool.generate_stream(["hello"], "system"))
+
+    assert isinstance(events[-1], StreamEnd)
+    assert "Ask me to continue" in events[-1].answer.text
+    deltas = "".join(
+        event.text for event in events if isinstance(event, StreamDelta)
+    )
+    assert "Ask me to continue" in deltas

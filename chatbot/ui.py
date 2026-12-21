@@ -282,10 +282,10 @@ def respond(
     pdf_ids: Sequence[str] | None,
     session_id: str | None = None,
 ) -> Iterator[tuple[list[dict[str, str]], str, str | None, list[str]]]:
-    """Show the question immediately, then replace the placeholder with the answer.
+    """Show the question, then update the answer bubble as Gemini streams.
 
     Gradio renders each ``yield`` as it happens, so the user sees their message
-    and a thinking bubble instead of a blank chat during a slow free-tier call.
+    and a thinking bubble immediately, followed by progressive answer chunks.
     """
 
     history_before = list(history or [])  # type: ignore[arg-type]
@@ -311,7 +311,48 @@ def respond(
         {"role": "user", "content": user_display},
         {"role": "assistant", "content": "⏳ Thinking…"},
     ]
-    yield visible_history, "", image_path, list(pdf_ids or [])
+    yield list(visible_history), "", image_path, list(pdf_ids or [])
+
+    ask_stream = getattr(assistant, "ask_stream", None)
+    if callable(ask_stream):
+        try:
+            snapshots = iter(
+                ask_stream(
+                    question=message,
+                    history=history_before,
+                    mode=mode,
+                    image_path=image_path,
+                    pdf_ids=pdf_ids,
+                    session_id=session_id,
+                )
+            )
+            saw_snapshot = False
+            for snapshot in snapshots:
+                saw_snapshot = True
+                visible_history[-1] = {
+                    "role": "assistant",
+                    "content": str(snapshot),
+                }
+                # Keep the attached image visible until the stream finishes.
+                yield list(visible_history), "", image_path, list(pdf_ids or [])
+
+            if not saw_snapshot:
+                visible_history[-1] = {
+                    "role": "assistant",
+                    "content": "Sorry, I couldn't process that request. Please try again.",
+                }
+                yield list(visible_history), "", None, list(pdf_ids or [])
+            elif image_path is not None:
+                yield list(visible_history), "", None, list(pdf_ids or [])
+        except Exception:
+            logger.exception("Error while generating chatbot response")
+            answer = (
+                "Sorry, I couldn't process that request. Please try again and check "
+                "the error log if the issue continues."
+            )
+            visible_history[-1] = {"role": "assistant", "content": answer}
+            yield list(visible_history), "", None, list(pdf_ids or [])
+        return
 
     try:
         answer = assistant.ask(
@@ -330,7 +371,7 @@ def respond(
         )
 
     visible_history[-1] = {"role": "assistant", "content": str(answer)}
-    yield visible_history, "", None, list(pdf_ids or [])
+    yield list(visible_history), "", None, list(pdf_ids or [])
 
 
 def add_pdf(

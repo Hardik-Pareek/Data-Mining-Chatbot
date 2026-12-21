@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.request
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,6 +24,9 @@ from .gemini import (
     GeneratedAnswer,
     GenerationDiagnostic,
     LocationNotSupportedError,
+    StreamDelta,
+    StreamEnd,
+    StreamStart,
 )
 from .knowledge import (
     Chunk,
@@ -322,6 +325,94 @@ Instructions:
         return cleaned.strip()
 
     @staticmethod
+    def _leading_source_note_pending(text: str) -> bool:
+        """Hold a possible leading source note until its first line is complete."""
+
+        stripped = text.lstrip()
+        if not stripped:
+            return True
+        if "\n" in stripped:
+            return False
+
+        candidate = stripped
+        for wrapper in ("*(", "(", "*", "_"):
+            if candidate.startswith(wrapper):
+                candidate = candidate[len(wrapper) :]
+                break
+        candidate = candidate.lstrip().lower()
+        target = "note:"
+        if len(candidate) <= len(target):
+            return target.startswith(candidate)
+        return candidate.startswith(target)
+
+    @classmethod
+    def _render_answer(cls, text: str, result: GeneratedAnswer, mode: str) -> str:
+        """Apply source cleanup and the honest web-fallback banner."""
+
+        answer_text = cls._strip_leading_source_note(text)
+        if mode == config.WEB_MODE and not result.web_used:
+            answer_text = cls._remove_false_web_claims(answer_text)
+        return cls._with_web_notice(answer_text, result)
+
+    @classmethod
+    def _render_stream_snapshot(
+        cls,
+        raw_text: str,
+        *,
+        mode: str,
+        web_requested: bool,
+        web_used: bool,
+        web_failure: str | None,
+        web_error_code: int | None,
+        web_provider: str | None,
+        final: bool = False,
+    ) -> str | None:
+        """Render an in-progress answer, hiding an unfinished source note."""
+
+        if not final and cls._leading_source_note_pending(raw_text):
+            return None
+        result = GeneratedAnswer(
+            text=raw_text,
+            web_requested=web_requested,
+            web_used=web_used,
+            web_failure=web_failure,
+            web_error_code=web_error_code,
+            web_provider=web_provider,
+        )
+        return cls._render_answer(raw_text, result, mode)
+
+    @staticmethod
+    def _apply_web_metadata(
+        answer: GeneratedAnswer,
+        *,
+        mode: str,
+        serpstack_used: bool,
+        serpstack_error: str | None,
+    ) -> GeneratedAnswer:
+        """Record which web-search source was actually used for this answer."""
+
+        if mode != config.WEB_MODE:
+            return answer
+        if serpstack_used:
+            return replace(
+                answer,
+                web_requested=True,
+                web_used=True,
+                web_failure=None,
+                web_error_code=None,
+                web_provider="Serpstack",
+            )
+
+        reasons = [
+            reason for reason in (serpstack_error, answer.web_failure) if reason
+        ]
+        return replace(
+            answer,
+            web_requested=True,
+            web_failure="; ".join(reasons) or "the search request failed",
+        )
+
+    @staticmethod
     def _looks_like_table_of_contents(text: str) -> bool:
         """Detect dot-leader/index pages that make poor fallback answers."""
 
@@ -390,10 +481,36 @@ Instructions:
         pdf_ids: Sequence[str] | None = None,
         session_id: str | None = None,
     ) -> str:
+        """Return the complete answer; streaming callers use ``ask_stream``."""
+
+        answer = ""
+        for snapshot in self.ask_stream(
+            question=question,
+            history=history,
+            mode=mode,
+            image_path=image_path,
+            pdf_ids=pdf_ids,
+            session_id=session_id,
+        ):
+            answer = snapshot
+        return answer
+
+    def ask_stream(
+        self,
+        question: str,
+        history: Sequence[object] | None = None,
+        mode: str = config.DEFAULT_MODE,
+        image_path: str | Path | None = None,
+        pdf_ids: Sequence[str] | None = None,
+        session_id: str | None = None,
+    ) -> Iterator[str]:
+        """Yield progressively complete answer snapshots as Gemini streams."""
+
         question = self._clean_question(question)
 
         if not question and not image_path:
-            return NO_QUESTION_REPLY
+            yield NO_QUESTION_REPLY
+            return
 
         if image_path and not question:
             question = "Read the question or questions in the uploaded image and answer them."
@@ -404,11 +521,14 @@ Instructions:
         greeting = question.lower().strip(" !.,?")
         if not image_path and not pdf_ids:
             if greeting in GREETINGS:
-                return GREETING_REPLY.format(subject=config.SUBJECT)
+                yield GREETING_REPLY.format(subject=config.SUBJECT)
+                return
             if greeting in THANKS:
-                return THANKS_REPLY
+                yield THANKS_REPLY
+                return
 
         chunks: list[Chunk] = []
+        snapshot: str | None = None
 
         try:
             previous_text, last_user = self._read_history(history)
@@ -430,20 +550,22 @@ Instructions:
                 cached = self._cache.get(cache_key)
                 if cached:
                     logger.info("Cache hit. Mode: %s", mode)
-                    return cached
+                    yield cached
+                    return
 
             context, chunks = index.retrieve(question, last_user)
 
-# Cache hits return above and cost nothing. Everything below this
+            # Cache hits return above and cost nothing. Everything below this
             # point may reach Gemini, so reserve it against the budgets first.
             decision = self.usage_guard.check(session_id or "anonymous")
             if not decision.allowed:
                 logger.info("AI budget reached: %s", decision.reason)
-                return self._notes_fallback(
+                yield self._notes_fallback(
                     chunks,
                     decision.reason,
                     self._budget_reply(decision),
                 )
+                return
 
             serpstack_outcome: WebSearchOutcome | None = None
             serpstack_error: str | None = None
@@ -489,59 +611,161 @@ Instructions:
             if serpstack_used:
                 system_prompt += config.SERPSTACK_MODE_PROMPT
 
+            use_web = mode == config.WEB_MODE and not serpstack_used
+
+            if hasattr(self.client_pool, "generate_stream"):
+                raw_text = ""
+                web_meta: dict[str, object] = {
+                    "web_requested": False,
+                    "web_used": False,
+                    "web_failure": None,
+                    "web_error_code": None,
+                    "web_provider": None,
+                }
+                last_rendered: str | None = None
+                final_answer: GeneratedAnswer | None = None
+
+                stream = self.client_pool.generate_stream(
+                    contents,
+                    system_prompt,
+                    use_web=use_web,
+                )
+                for event in stream:
+                    if isinstance(event, StreamStart):
+                        if mode == config.WEB_MODE:
+                            if serpstack_used:
+                                web_meta = {
+                                    "web_requested": True,
+                                    "web_used": True,
+                                    "web_failure": None,
+                                    "web_error_code": None,
+                                    "web_provider": "Serpstack",
+                                }
+                            else:
+                                reasons = [
+                                    reason
+                                    for reason in (serpstack_error, event.web_failure)
+                                    if reason
+                                ]
+                                web_meta = {
+                                    "web_requested": True,
+                                    "web_used": event.web_used,
+                                    "web_failure": "; ".join(reasons)
+                                    or "the search request failed",
+                                    "web_error_code": event.web_error_code,
+                                    "web_provider": event.web_provider,
+                                }
+                        else:
+                            web_meta = {
+                                "web_requested": event.web_requested,
+                                "web_used": event.web_used,
+                                "web_failure": event.web_failure,
+                                "web_error_code": event.web_error_code,
+                                "web_provider": event.web_provider,
+                            }
+                        continue
+
+                    if isinstance(event, StreamDelta):
+                        raw_text += event.text
+                        rendered_snapshot = self._render_stream_snapshot(
+                            raw_text,
+                            mode=mode,
+                            **web_meta,
+                        )
+                        if (
+                            rendered_snapshot is not None
+                            and rendered_snapshot.strip()
+                            and rendered_snapshot != last_rendered
+                        ):
+                            last_rendered = rendered_snapshot
+                            snapshot = rendered_snapshot
+                            yield rendered_snapshot
+                        continue
+
+                    if isinstance(event, StreamEnd):
+                        final_answer = self._apply_web_metadata(
+                            event.answer,
+                            mode=mode,
+                            serpstack_used=serpstack_used,
+                            serpstack_error=serpstack_error,
+                        )
+                        break
+
+                if final_answer is None:
+                    if not raw_text:
+                        raise RuntimeError("Gemini stream ended without an answer")
+                    final_answer = self._apply_web_metadata(
+                        GeneratedAnswer(text=raw_text, **web_meta),
+                        mode=mode,
+                        serpstack_used=serpstack_used,
+                        serpstack_error=serpstack_error,
+                    )
+
+                rendered = self._render_answer(
+                    final_answer.text,
+                    final_answer,
+                    mode,
+                )
+                if rendered != last_rendered:
+                    snapshot = rendered
+                    yield rendered
+
+                if cache_key and (
+                    mode != config.WEB_MODE or final_answer.web_used
+                ):
+                    # Never cache a web answer that silently fell back to notes.
+                    self._cache.put(cache_key, rendered)
+
+                logger.info("Answer generated. Mode: %s", mode)
+                return
+
             answer = self.client_pool.generate(
                 contents,
                 system_prompt,
-                use_web=(mode == config.WEB_MODE and not serpstack_used),
+                use_web=use_web,
             )
             if isinstance(answer, str):  # allow simple test doubles
                 answer = GeneratedAnswer(text=answer)
 
-            if mode == config.WEB_MODE:
-                if serpstack_used:
-                    answer = replace(
-                        answer,
-                        web_requested=True,
-                        web_used=True,
-                        web_failure=None,
-                        web_error_code=None,
-                        web_provider="Serpstack",
-                    )
-                else:
-                    reasons = [
-                        reason
-                        for reason in (serpstack_error, answer.web_failure)
-                        if reason
-                    ]
-                    answer = replace(
-                        answer,
-                        web_requested=True,
-                        web_failure="; ".join(reasons)
-                        or "the search request failed",
-                    )
-
-            answer_text = self._strip_leading_source_note(answer.text)
-            if mode == config.WEB_MODE and not answer.web_used:
-                answer_text = self._remove_false_web_claims(answer_text)
-            rendered = self._with_web_notice(answer_text, answer)
+            answer = self._apply_web_metadata(
+                answer,
+                mode=mode,
+                serpstack_used=serpstack_used,
+                serpstack_error=serpstack_error,
+            )
+            rendered = self._render_answer(answer.text, answer, mode)
 
             if cache_key and (mode != config.WEB_MODE or answer.web_used):
                 # Never cache a web answer that silently fell back to the notes.
                 self._cache.put(cache_key, rendered)
 
             logger.info("Answer generated. Mode: %s", mode)
-            return rendered
+            yield rendered
 
         except AllKeysCoolingDownError:
             logger.warning("All Gemini keys are cooling down.")
-            return self._notes_fallback(
+            if snapshot is not None:
+                yield (
+                    snapshot.rstrip()
+                    + "\n\n> ⚠️ **Response interrupted** — all Gemini keys "
+                    "reached their quota before the answer finished. Please try again."
+                )
+                return
+            yield self._notes_fallback(
                 chunks,
                 "all Gemini keys are over their quota",
                 QUOTA_REPLY,
             )
         except LocationNotSupportedError:
             logger.warning("Gemini blocked the request because of the server region.")
-            return self._notes_fallback(
+            if snapshot is not None:
+                yield (
+                    snapshot.rstrip()
+                    + "\n\n> ⚠️ **Response interrupted** — Google rejected the "
+                    "Gemini request from this server's region before the answer finished."
+                )
+                return
+            yield self._notes_fallback(
                 chunks,
                 "Google rejects Gemini requests from this server's region; move "
                 "the backend to a supported region (for example Render Oregon)",
@@ -549,7 +773,14 @@ Instructions:
             )
         except Exception:
             logger.exception("Answer generation failed. Mode: %s", mode)
-            return self._notes_fallback(
+            if snapshot is not None:
+                yield (
+                    snapshot.rstrip()
+                    + "\n\n> ⚠️ **Response interrupted** — the Gemini "
+                    "connection failed before the answer finished. Please try again."
+                )
+                return
+            yield self._notes_fallback(
                 chunks,
                 "the Gemini request failed",
                 GENERIC_ERROR_REPLY,
