@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from . import config
@@ -26,9 +29,9 @@ SERPSTACK_ENDPOINTS = (
     "https://api.serpstack.com/search",
 )
 SERPSTACK_CONFIG_HINT = (
-    "Add `APILAYER_ACCESS_KEY` (or `Serpstack`, `SERPSTACK_API_KEY`, "
-    "`APILAYER_API_KEY`) to Render Environment, make sure the Serpstack free "
-    "plan is active in APILayer, and restart the service."
+    "Add `APILAYER_ACCESS_KEY` or numbered keys such as "
+    "`APILAYER_ACCESS_KEY_1` to Render Environment, make sure the Serpstack "
+    "free plan is active in APILayer, and restart the service."
 )
 
 
@@ -207,24 +210,75 @@ def _parse_results(payload: dict[str, object], max_results: int) -> WebSearchOut
 
 
 class SerpstackSearch:
-    """Fetch live Google results with the configured Serpstack access key."""
+    """Fetch live Google results with one or more Serpstack access keys.
+
+    A key is rotated only after a quota error. Invalid keys, network failures,
+    and other errors are surfaced immediately instead of silently burning
+    through the rest of the pool.
+    """
 
     def __init__(
         self,
         *,
         api_key: str | None = None,
         key_name: str | None = None,
+        api_keys: Sequence[tuple[str, str]] | None = None,
         timeout: int = config.WEB_SEARCH_TIMEOUT_SECONDS,
         max_results: int = config.WEB_SEARCH_MAX_RESULTS,
+        quota_cooldown_seconds: int = config.SERPSTACK_QUOTA_COOLDOWN_SECONDS,
     ) -> None:
-        self.api_key = config.SERPSTACK_API_KEY if api_key is None else api_key
-        self.key_name = config.SERPSTACK_KEY_NAME if key_name is None else key_name
+        if api_keys is not None:
+            unique: list[tuple[str, str]] = []
+            seen: set[str] = set()
+            for name, value in api_keys:
+                clean_value = value.strip()
+                if clean_value and clean_value not in seen:
+                    unique.append((name, clean_value))
+                    seen.add(clean_value)
+            self.api_keys = tuple(unique)
+        elif api_key is not None:
+            clean_key = api_key.strip()
+            self.api_keys = ((key_name or "Serpstack", clean_key),) if clean_key else ()
+        else:
+            self.api_keys = config.SERPSTACK_KEYS
+
+        self.key_name = self.api_keys[0][0] if self.api_keys else (key_name or "")
+        self.api_key = self.api_keys[0][1] if self.api_keys else ""
         self.timeout = timeout
         self.max_results = max_results
+        self.quota_cooldown_seconds = quota_cooldown_seconds
+        self._next_index = 0
+        self._quota_until: dict[str, float] = {}
+        self._lock = threading.Lock()
 
     @property
     def configured(self) -> bool:
-        return bool(self.api_key)
+        return bool(self.api_keys)
+
+    @property
+    def key_count(self) -> int:
+        return len(self.api_keys)
+
+    @property
+    def active_key_name(self) -> str:
+        with self._lock:
+            if not self.api_keys:
+                return ""
+            return self.api_keys[self._next_index % len(self.api_keys)][0]
+
+    def _is_cooling_down(self, name: str) -> bool:
+        with self._lock:
+            until = self._quota_until.get(name, 0.0)
+            if until and until <= time.monotonic():
+                self._quota_until.pop(name, None)
+                return False
+            return until > 0
+
+    def _mark_quota(self, name: str) -> None:
+        with self._lock:
+            self._quota_until[name] = (
+                time.monotonic() + self.quota_cooldown_seconds
+            )
 
     def search(self, query: str) -> WebSearchOutcome:
         """Return sanitized live results, or raise a describeable search error."""
@@ -242,9 +296,56 @@ class SerpstackSearch:
                 "the search query was empty", category="unsupported"
             )
 
+        with self._lock:
+            start_index = self._next_index % len(self.api_keys)
+
+        quota_error: WebSearchError | None = None
+        for offset in range(len(self.api_keys)):
+            index = (start_index + offset) % len(self.api_keys)
+            name, api_key = self.api_keys[index]
+            if self._is_cooling_down(name):
+                continue
+
+            try:
+                outcome = self._search_with_key(name, api_key, clean_query)
+            except WebSearchError as exc:
+                if exc.category == "quota":
+                    quota_error = exc
+                    self._mark_quota(name)
+                    logger.warning(
+                        "Serpstack key %s reached its quota; rotating.", name
+                    )
+                    continue
+                raise
+
+            with self._lock:
+                self._next_index = index
+            return outcome
+
+        if quota_error is not None:
+            raise WebSearchError(
+                f"all {len(self.api_keys)} Serpstack keys have reached their "
+                f"search limit ({quota_error})",
+                category="quota",
+                code=quota_error.code,
+                hint="Wait for the monthly reset or upgrade the Serpstack plan.",
+            ) from quota_error
+
+        raise WebSearchError(
+            f"all {len(self.api_keys)} Serpstack keys are cooling down after "
+            "quota errors",
+            category="quota",
+            hint="Wait for the monthly reset or upgrade the Serpstack plan.",
+        )
+
+    def _search_with_key(
+        self, key_name: str, api_key: str, clean_query: str
+    ) -> WebSearchOutcome:
+        """Try the APILayer gateway, then the legacy host, for one key."""
+
         for endpoint in SERPSTACK_ENDPOINTS:
             try:
-                payload = self._request(endpoint, clean_query)
+                payload = self._request(endpoint, clean_query, api_key)
             except WebSearchError as exc:
                 # A collective APILayer key is rejected by the legacy host. Try
                 # it first on the gateway, then fall back for older Serpstack
@@ -256,8 +357,9 @@ class SerpstackSearch:
                 )
                 if retry_with_legacy:
                     logger.info(
-                        "APILayer gateway rejected the key; trying the legacy "
-                        "Serpstack endpoint."
+                        "APILayer gateway rejected key %s; trying the legacy "
+                        "Serpstack endpoint.",
+                        key_name,
                     )
                     continue
                 raise
@@ -266,7 +368,7 @@ class SerpstackSearch:
             logger.info(
                 "Serpstack search via %s: key=%s results=%s",
                 urllib.parse.urlsplit(endpoint).netloc,
-                self.key_name or "unset",
+                key_name or "unset",
                 len(outcome.results),
             )
             return outcome
@@ -277,11 +379,13 @@ class SerpstackSearch:
             hint=SERPSTACK_CONFIG_HINT,
         )
 
-    def _request(self, endpoint: str, clean_query: str) -> dict[str, object]:
+    def _request(
+        self, endpoint: str, clean_query: str, api_key: str
+    ) -> dict[str, object]:
         """Send one search request and return its validated JSON payload."""
 
         params = urllib.parse.urlencode(
-            {"access_key": self.api_key, "query": clean_query}
+            {"access_key": api_key, "query": clean_query}
         )
         request = urllib.request.Request(
             f"{endpoint}?{params}",

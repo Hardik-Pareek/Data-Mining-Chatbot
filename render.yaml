@@ -46,7 +46,8 @@ services:
       - key: ENABLE_DIAGNOSTICS
         value: "false"
       # Set this to your Serpstack access key in the Render dashboard.
-      # The literal name `Serpstack` is what the current deployment uses.
+      # For a Serpstack-only pool, use APILAYER_ACCESS_KEY_1 ... instead.
+      # Numbered keys rotate only after one key reaches its quota.
       - key: Serpstack
         sync: false
       - key: ASSISTANT_SUBJECT

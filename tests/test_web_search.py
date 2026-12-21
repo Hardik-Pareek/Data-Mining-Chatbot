@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import urllib.error
 
 import pytest
@@ -86,6 +87,25 @@ def test_one_collective_apilayer_key_is_accepted():
     assert expected.issubset(set(config.SERPSTACK_KEY_NAMES))
 
 
+def test_numbered_apilayer_keys_are_collected_in_order(monkeypatch):
+    for name in list(os.environ):
+        if name in config.SERPSTACK_KEY_NAMES or config._SERPSTACK_NUMBERED_KEY.match(name):
+            monkeypatch.delenv(name, raising=False)
+
+    monkeypatch.setenv("APILAYER_ACCESS_KEY_7", "key-seven")
+    monkeypatch.setenv("APILAYER_ACCESS_KEY_2", "key-two")
+    monkeypatch.setenv("APILAYER_ACCESS_KEY_1", "key-one")
+    monkeypatch.setenv("APILAYER_ACCESS_KEY_3", "key-one")
+
+    keys = config._serpstack_keys()
+
+    assert keys == (
+        ("APILAYER_ACCESS_KEY_1", "key-one"),
+        ("APILAYER_ACCESS_KEY_2", "key-two"),
+        ("APILAYER_ACCESS_KEY_7", "key-seven"),
+    )
+
+
 def test_search_sends_key_and_query_to_serpstack(monkeypatch):
     captured = {}
 
@@ -127,6 +147,130 @@ def test_invalid_key_on_gateway_falls_back_to_the_legacy_host(monkeypatch):
     assert "api.apilayer.net/serpstack/search" in calls[0]
     assert "api.serpstack.com/search" in calls[1]
     assert len(outcome.results) == 2
+
+
+def test_quota_error_rotates_to_the_next_key(monkeypatch):
+    calls: list[str] = []
+    body = json.dumps(
+        {
+            "success": False,
+            "error": {
+                "code": 104,
+                "type": "usage_limit_reached",
+                "info": "Your monthly request volume has been reached.",
+            },
+        }
+    ).encode("utf-8")
+
+    def fake_urlopen(request, **_kwargs):
+        calls.append(request.full_url)
+        if "access_key=first-key" in request.full_url:
+            raise urllib.error.HTTPError(
+                request.full_url,
+                429,
+                "Too Many Requests",
+                {},
+                io.BytesIO(body),
+            )
+        return FakeResponse(_payload())
+
+    monkeypatch.setattr("chatbot.web_search.urllib.request.urlopen", fake_urlopen)
+    search = SerpstackSearch(
+        api_keys=(
+            ("APILAYER_ACCESS_KEY_1", "first-key"),
+            ("APILAYER_ACCESS_KEY_2", "second-key"),
+        ),
+        timeout=2,
+        max_results=2,
+    )
+
+    outcome = search.search("what is data mining")
+
+    assert len(calls) == 2
+    assert "access_key=first-key" in calls[0]
+    assert "access_key=second-key" in calls[1]
+    assert len(outcome.results) == 2
+    assert search.active_key_name == "APILAYER_ACCESS_KEY_2"
+
+
+def test_invalid_key_does_not_rotate_to_the_next_key(monkeypatch):
+    calls: list[str] = []
+    body = json.dumps(
+        {
+            "success": False,
+            "error": {
+                "code": 101,
+                "type": "invalid_access_key",
+                "info": "Invalid access key.",
+            },
+        }
+    ).encode("utf-8")
+
+    def fake_urlopen(request, **_kwargs):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(
+            request.full_url,
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(body),
+        )
+
+    monkeypatch.setattr("chatbot.web_search.urllib.request.urlopen", fake_urlopen)
+    search = SerpstackSearch(
+        api_keys=(
+            ("APILAYER_ACCESS_KEY_1", "bad-key"),
+            ("APILAYER_ACCESS_KEY_2", "second-key"),
+        ),
+        timeout=2,
+    )
+
+    with pytest.raises(WebSearchError) as caught:
+        search.search("what is data mining")
+
+    assert caught.value.category == "configuration"
+    assert len(calls) == 2
+    assert all("access_key=second-key" not in url for url in calls)
+
+
+def test_all_quota_keys_report_quota(monkeypatch):
+    calls: list[str] = []
+    body = json.dumps(
+        {
+            "success": False,
+            "error": {
+                "code": 104,
+                "type": "usage_limit_reached",
+                "info": "Your monthly request volume has been reached.",
+            },
+        }
+    ).encode("utf-8")
+
+    def fake_urlopen(request, **_kwargs):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            {},
+            io.BytesIO(body),
+        )
+
+    monkeypatch.setattr("chatbot.web_search.urllib.request.urlopen", fake_urlopen)
+    search = SerpstackSearch(
+        api_keys=(
+            ("APILAYER_ACCESS_KEY_1", "first-key"),
+            ("APILAYER_ACCESS_KEY_2", "second-key"),
+        ),
+        timeout=2,
+    )
+
+    with pytest.raises(WebSearchError) as caught:
+        search.search("what is data mining")
+
+    assert caught.value.category == "quota"
+    assert "all 2 Serpstack keys" in str(caught.value)
+    assert len(calls) == 2
 
 
 def test_results_are_sanitized_and_unsafe_urls_are_dropped():

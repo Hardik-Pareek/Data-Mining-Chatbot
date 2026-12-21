@@ -560,6 +560,12 @@ Instructions:
                 f"⚠️ **Serpstack** — not configured. {SERPSTACK_CONFIG_HINT}"
             )
         else:
+            pool_size = getattr(self.web_search, "key_count", 1)
+            if pool_size > 1:
+                lines.append(
+                    f"🔑 **Serpstack key pool:** {pool_size} keys configured. "
+                    "A key is rotated only after a quota error."
+                )
             try:
                 outcome = self.web_search.search("data mining definition")
             except WebSearchError as exc:

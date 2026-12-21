@@ -45,7 +45,9 @@ landing page that embeds the backend in an iframe.
    live Google results work without Google Search grounding quota. The names
    `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, `APILAYER_ACCESS_KEY`, and
    `APILAYER_API_KEY` also work. APILayer uses one collective key for all enabled
-   products; use one variable only and remember each product has its own quota.
+   products; remember each product has its own quota. For a Serpstack-only pool,
+   add numbered keys such as `APILAYER_ACCESS_KEY_1` through
+   `APILAYER_ACCESS_KEY_7`; the app rotates only after a quota error.
 10. Optional environment variables:
 
    | Variable | Default | Notes |
@@ -59,6 +61,7 @@ landing page that embeds the backend in an iframe.
    | `GLOBAL_REQUESTS_PER_DAY` | `150` | Shared AI-answer budget for all visitors. |
    | `SESSION_REQUESTS_PER_HOUR` | `10` | Per-browser AI-answer budget. |
    | `ENABLE_DIAGNOSTICS` | `false` | Keep troubleshooting buttons hidden on the public app. |
+   | `SERPSTACK_QUOTA_COOLDOWN_SECONDS` | `3600` | Skip an exhausted Serpstack key for this long before retrying it. |
    | `ASSISTANT_SUBJECT` | `Data Mining` | Reuse the app for another course. |
    | `ASSISTANT_AUDIENCE` | `an MBA student` | Audience in the system prompt. |
    | `ALLOW_PDF_UPLOAD` | `true` | Set `false` to hide the PDF upload control. |

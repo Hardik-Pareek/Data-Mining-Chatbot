@@ -186,8 +186,10 @@ All settings are optional except a Gemini key. Values are read once at startup.
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name. |
 | `GEMINI_THINKING_LEVEL` | `LOW` | Thinking effort for Gemini 3 models (`MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `off`). |
 | `Serpstack` | — | Serpstack access key for real Google results in Web Answer mode. `SERPSTACK_API_KEY`, `SERPSTACK_ACCESS_KEY`, `APILAYER_ACCESS_KEY`, and `APILAYER_API_KEY` also work. One collective APILayer key works for every enabled product; each product keeps its own quota. |
+| `APILAYER_ACCESS_KEY_1` … `APILAYER_ACCESS_KEY_N` | — | Optional Serpstack-only key pool. Numbered keys rotate **only after a quota error**; invalid keys and network failures are surfaced instead of skipped. |
 | `WEB_SEARCH_TIMEOUT_SECONDS` | `8` | Timeout for one Serpstack request. |
 | `WEB_SEARCH_MAX_RESULTS` | `5` | Number of live results passed to Gemini. |
+| `SERPSTACK_QUOTA_COOLDOWN_SECONDS` | `3600` | How long an exhausted key is skipped before it is tried again. |
 | `PDF_DIR` | `./knowledge_base` | Folder containing startup PDFs. |
 | `OWNER_NAME` | `Hardik` | Name shown in the UI. |
 | `ASSISTANT_SUBJECT` | `Data Mining` | Subject used in the brand, greeting, and prompt. |
@@ -260,8 +262,10 @@ answers from your notes and adds a short banner with the reason. With
 `ENABLE_DIAGNOSTICS=true`, open **⚙️ Troubleshooting → Check web search** to test
 both sources and see the exact Serpstack or Gemini error. The app tries the
 APILayer gateway first (correct for one collective key) and the legacy Serpstack
-host only as a fallback for older keys. The free Serpstack plan is limited
-(currently about 100 searches/month), so use Web Answer deliberately.
+host only as a fallback for older keys. Optional numbered keys rotate only after
+one key hits its quota; Web Answer never silently switches to another key for an
+invalid-key or network error. The free Serpstack plan is limited (currently about
+100 searches/month per key), so use Web Answer deliberately.
 
 If the Gemini request itself fails (quota, an invalid model, a blocked prompt, or
 a network error), the assistant still returns the best matching PDF passages as a
@@ -277,7 +281,7 @@ contain control characters.
 | `400 FAILED_PRECONDITION: User location is not supported for the API use` | Google rejects the **server's** egress location. Some data-center regions are blocked even when the country appears on Google's published list. | Move the backend to a different hosting region, such as **Render Oregon (US West)**. An existing Render service cannot change region, so create a new Oregon service and update `CHATBOT_URL` in `netlify/index.html`. Changing the API key does not help. |
 | `All API keys are over their quota right now` | Every key returned HTTP 429. | Wait for the quota window to reset, add another `GEMINI_KEY_n`, or enable billing. |
 | `❌ Web search unavailable` | Serpstack and the Gemini Search backup both failed. | Check the banner for the exact source. Add/renew `Serpstack`, or enable grounding/billing for Gemini. Normal notes answers still work. |
-| `Serpstack (usage_limit_reached)` | The Serpstack monthly search allowance is exhausted. | Upgrade or wait for the quota to reset. Gemini Search is tried as a backup. |
+| `Serpstack (usage_limit_reached)` | One Serpstack key reached its monthly allowance; the app rotates to the next numbered key only in this case. | If every key is exhausted, wait for the monthly reset or upgrade. Gemini Search is tried as a backup. |
 | `Serpstack (invalid_access_key)` | The Render key is wrong, or the Serpstack free plan is not active in APILayer. | Use the same collective APILayer key, activate the Serpstack free plan, then restart the service. |
 | `Notes-only answer` | The model could not be reached, so the app copied the best PDF passages instead. | Read the troubleshooting check for the exact error; the app resumes AI answers automatically when the model is reachable. |
 
@@ -348,7 +352,7 @@ The coding rules — naming, module boundaries, error handling, and review check
 
 - **Scanned PDFs need OCR.** The pipeline extracts selectable text only.
 - **Retrieval is lexical (BM25), not semantic.** Very different wording for the same concept may be missed; embeddings would improve recall.
-- **Web search depends on Serpstack quota and Gemini as a backup.** Free Serpstack includes about 100 searches/month; Web Answer falls back honestly when both sources fail.
+- **Web search depends on Serpstack quota and Gemini as a backup.** Free Serpstack includes about 100 searches/month per key; numbered Serpstack keys rotate only after a quota error, and Web Answer falls back honestly when both sources fail.
 - **The free Render instance sleeps.** Expect a cold-start delay.
 - **The answer cache is in memory.** It resets whenever the process restarts.
 - **No conversation database.** History lives only in the browser session.

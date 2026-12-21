@@ -9,6 +9,7 @@ false.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -114,21 +115,51 @@ SERPSTACK_KEY_NAMES = (
     "APILAYER_ACCESS_KEY",
     "APILAYER_API_KEY",
 )
+# A numbered pool is optional. Keys are only rotated after a quota error, so
+# invalid keys or network failures are surfaced instead of silently skipped.
+_SERPSTACK_NUMBERED_KEY = re.compile(
+    r"^(?:Serpstack|SERPSTACK_API_KEY|SERPSTACK_ACCESS_KEY|"
+    r"APILAYER_ACCESS_KEY|APILAYER_API_KEY)_(\d+)$"
+)
 
 
-def _first_env(names: tuple[str, ...]) -> tuple[str, str]:
-    """Return the first configured ``(name, value)`` pair from ``names``."""
+def _serpstack_keys() -> tuple[tuple[str, str], ...]:
+    """Collect single and numbered Serpstack keys without duplicate values."""
 
-    for name in names:
+    keys: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(name: str) -> None:
         value = os.getenv(name, "").strip()
-        if value:
-            return name, value
-    return "", ""
+        if value and value not in seen:
+            keys.append((name, value))
+            seen.add(value)
+
+    for name in SERPSTACK_KEY_NAMES:
+        add(name)
+
+    numbered: list[tuple[int, str]] = []
+    for name in os.environ:
+        match = _SERPSTACK_NUMBERED_KEY.match(name)
+        if match:
+            numbered.append((int(match.group(1)), name))
+    for _, name in sorted(numbered):
+        add(name)
+
+    return tuple(keys)
 
 
-SERPSTACK_KEY_NAME, SERPSTACK_API_KEY = _first_env(SERPSTACK_KEY_NAMES)
+SERPSTACK_KEYS = _serpstack_keys()
+SERPSTACK_KEY_NAME, SERPSTACK_API_KEY = (
+    SERPSTACK_KEYS[0] if SERPSTACK_KEYS else ("", "")
+)
 WEB_SEARCH_TIMEOUT_SECONDS = _env_int("WEB_SEARCH_TIMEOUT_SECONDS", 8, minimum=1)
 WEB_SEARCH_MAX_RESULTS = _env_int("WEB_SEARCH_MAX_RESULTS", 5, minimum=1)
+# A quota error can take a while to reset. Skipping a cooling key keeps a
+# public request from retrying seven exhausted keys on every question.
+SERPSTACK_QUOTA_COOLDOWN_SECONDS = _env_int(
+    "SERPSTACK_QUOTA_COOLDOWN_SECONDS", 3600, minimum=1
+)
 
 # ---------------------------------------------------------------------------
 # Retrieval and conversation settings
