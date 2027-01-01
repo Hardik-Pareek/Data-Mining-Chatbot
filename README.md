@@ -1,6 +1,6 @@
 # Data Mining AI Chatbot
 
-**A PDF-grounded study assistant for the Data Mining course — BM25 retrieval, Google Gemini, streamed answers, and explicit fallbacks when a dependency is unavailable.**
+**A PDF-grounded study assistant that turns your Data Mining notes into exam-ready answers, worked examples, quizzes, and revision sheets — built with BM25 retrieval, Google Gemini, streamed responses, and honest fallbacks when AI or web search is unavailable.**
 
 [![Live App](https://img.shields.io/badge/Live%20App-data--mining--chatbot.netlify.app-f97316?style=for-the-badge&logo=netlify&logoColor=white)](https://data-mining-chatbot.netlify.app)
 [![CI](https://github.com/Hardik-Pareek/Data-Mining-Chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/Hardik-Pareek/Data-Mining-Chatbot/actions/workflows/ci.yml)
@@ -9,15 +9,55 @@
 [![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
-**Live app:** <https://data-mining-chatbot.netlify.app><br>
+**Live demo:** <https://data-mining-chatbot.netlify.app><br>
 **Repository:** <https://github.com/Hardik-Pareek/Data-Mining-Chatbot><br>
 **Deployment guide:** [README_DEPLOYMENT.md](README_DEPLOYMENT.md)<br>
 **Stack:** Python · Gradio · Google Gemini · BM25 · pypdf · Pillow
 
 ---
 
+> **What it does:** This is a study assistant built around your course PDFs. Ask a question in one of seven study modes and the app retrieves the most relevant passages from your notes with BM25, sends them to Google Gemini with recent conversation context, and streams back a structured answer with a practical example. It also accepts image questions, indexes a PDF you upload for the current chat, and uses live Google results in Web Answer mode.
+>
+> **Who it's for:** MBA and engineering students revising from PDF notes, faculty and tutors who want a course-specific assistant, and developers or recruiters reviewing a compact, production-minded RAG implementation. The defaults target the Data Mining course (MBA Business Analytics, Semester III); subject, audience, and PDF folder are configurable.
+>
+> **Problem it solves:** Generic chatbots do not know what is in your syllabus, sometimes invent claims or citations, and often break awkwardly when API quota or web search runs out. This app keeps retrieval local and cheap, grounds answers in the supplied notes, enforces study-mode formats, and makes failure states explicit — with labelled PDF fallbacks, honest `Web search unavailable` banners, and server-side API keys.
+
+---
+
+## Highlights
+
+- **Notes first, not model memory.** Startup PDFs and visitor uploads are chunked and searched with BM25 before Gemini sees the question.
+- **Seven study modes.** Exam Answer, Explain Topic, Numerical, Comparison, Quiz, Quick Revision, and Web Answer.
+- **True streaming.** Answers render progressively in the Gradio chat bubble instead of waiting for the full Gemini response.
+- **Images and extra PDFs.** Upload a photo of a question or add your own notes for the current chat; uploads are temporary and cleaned up.
+- **Honest web search.** Web Answer mode queries Serpstack Google results first, falls back to Gemini Google Search, and clearly says when live results were unavailable.
+- **Built for a public free tier.** Gemini key rotation, cooldown periods, an LRU cache, per-session/global usage budgets, and a responsive mobile UI keep a 512 MB Render instance usable.
+
+---
+
+## Try the live demo
+
+**Open the app:** <https://data-mining-chatbot.netlify.app>
+
+No install or API key is needed. The Gradio app runs on Render and is embedded in the Netlify landing page.
+
+1. Open the link and wait for the chat to load.
+2. Choose a **Study Mode** from the dropdown.
+3. Ask a question or try one of these:
+   - **Exam Answer:** "Explain market basket analysis with a supermarket example."
+   - **Numerical:** "Show the steps to calculate entropy for a binary split of 40 positive and 60 negative examples."
+   - **Quick Revision:** "Give me a one-page revision sheet on classification evaluation metrics."
+   - **Web Answer (Internet):** "Find a recent real-world example of association rule mining in retail."
+4. Optional: upload an image of a question or add a PDF in **Add your own PDF or an image** for the current chat.
+
+The public backend runs on Render's free tier and sleeps after inactivity. The first request after a quiet period can take around 50 seconds to wake up; wait for loading to finish instead of refreshing repeatedly. The [78-page study guide](netlify/Data_Mining_Complete_Study_Guide.pdf) can also be downloaded from the landing page.
+
+---
+
 ## Contents
 
+- [Highlights](#highlights)
+- [Try the live demo](#try-the-live-demo)
 - [Overview](#overview)
 - [Features](#features)
 - [Architecture](#architecture)
@@ -41,7 +81,7 @@
 
 ## Overview
 
-This is a study assistant built around the student's own course PDFs, not a generic chat wrapper around an LLM. At startup it extracts selectable text from every PDF in `knowledge_base/`, cleans it, splits it into overlapping word chunks, and builds a BM25 index. When a question arrives, the most relevant passages are retrieved locally and sent to Google Gemini together with the selected study mode and a short slice of recent conversation history.
+The app is deliberately small enough to understand in one sitting, but it follows the same shape as a production retrieval-augmented generation (RAG) pipeline. At startup it extracts selectable text from every PDF in `knowledge_base/`, cleans it, splits it into overlapping word chunks, and builds a BM25 index. When a question arrives, the most relevant passages are retrieved locally and sent to Google Gemini together with the selected study mode and a short slice of recent conversation history.
 
 The default subject is **Data Mining** for an MBA audience, but the subject is configuration rather than code. Changing `ASSISTANT_SUBJECT`, `ASSISTANT_AUDIENCE`, and `PDF_DIR` is enough to reuse the same app for another course. The repository also ships with a 78-page Data Mining study guide covering Modules I–V, the Weka lab, formulas, worked numericals, an answer bank, a 30-day plan, and a mock paper.
 
