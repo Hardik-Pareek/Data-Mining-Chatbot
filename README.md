@@ -10,6 +10,8 @@
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
 **Live demo:** <https://data-mining-chatbot.netlify.app><br>
+**Direct app (Render):** <https://data-mining-chatbot-2puz.onrender.com/><br>
+**Live status:** Live and answering questions<br>
 **Repository:** <https://github.com/Hardik-Pareek/Data-Mining-Chatbot><br>
 **Deployment guide:** [README_DEPLOYMENT.md](README_DEPLOYMENT.md)<br>
 **Stack:** Python · Gradio · Google Gemini · BM25 · pypdf · Pillow
@@ -37,9 +39,12 @@
 
 ## Try the live demo
 
-**Open the app:** <https://data-mining-chatbot.netlify.app>
+**Open the app:** <https://data-mining-chatbot.netlify.app><br>
+**Direct Gradio app (Render):** <https://data-mining-chatbot-2puz.onrender.com/>
 
-No install or API key is needed. The Gradio app runs on Render and is embedded in the Netlify landing page.
+No install or API key is needed. The Gradio app runs on Render and is embedded in the Netlify landing page. Use the Netlify page for the landing page and study guide download, or open the Render app directly if the embedded chat is slow to load.
+
+**Live status:** The deployed chatbot is live and answering questions. The Render backend has been verified with live Exam Answer and Web Answer (Internet) requests.
 
 1. Open the link and wait for the chat to load.
 2. Choose a **Study Mode** from the dropdown.
